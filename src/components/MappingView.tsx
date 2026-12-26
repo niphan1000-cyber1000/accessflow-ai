@@ -67,13 +67,24 @@ export function MappingView({
     [sourceEnts, targetEnts]
   );
 
-  const linkedCase = useMemo(
+  const activeSourceCase = useMemo(
     () =>
       state.cases.find(
         (c) => c.sourceEmployeeId === sourceEmp?.id && c.status !== 'completed'
       ),
     [state.cases, sourceEmp?.id]
   );
+
+  const hasTargetConflict = Boolean(
+    activeSourceCase && activeSourceCase.targetEmployeeId !== targetEmp?.id
+  );
+  const linkedCase =
+    activeSourceCase && activeSourceCase.targetEmployeeId === targetEmp?.id
+      ? activeSourceCase
+      : undefined;
+  const conflictTargetEmp = hasTargetConflict
+    ? state.employees.find((e) => e.id === activeSourceCase?.targetEmployeeId)
+    : undefined;
 
   const continuityImpacts = useMemo(
     () => (sourceEmp ? computeContinuityImpacts(state, sourceEmp.id) : []),
@@ -170,8 +181,8 @@ export function MappingView({
           <button
             type="button"
             onClick={handleSubmitPlan}
-            disabled={rows.length === 0 || sourceEmp?.id === targetEmp?.id}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#6366F1] text-white text-sm font-medium hover:bg-[#4F46E5] disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+            disabled={rows.length === 0 || sourceEmp?.id === targetEmp?.id || hasTargetConflict}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#6366F1] text-white text-sm font-medium hover:bg-[#4F46E5] disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
           >
             <Send className="w-4 h-4" />
             ส่งแผนเข้าศูนย์อนุมัติ
@@ -273,10 +284,20 @@ export function MappingView({
       </div>
 
       {/* Linked Case & Business Continuity Summary */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-[#141824] border border-[#23283A] rounded-xl px-4 py-3 text-xs">
+      <div
+        className={`flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-xl px-4 py-3 text-xs border ${
+          hasTargetConflict
+            ? 'bg-[#251319] border-[#F43F5E]/40'
+            : 'bg-[#141824] border-[#23283A]'
+        }`}
+      >
         <div className="text-[#CBD5E1]">
           <span className="text-[#94A3B8]">เคสที่จะผูกคำขออนุมัติ: </span>
-          {linkedCase ? (
+          {hasTargetConflict ? (
+            <span className="text-[#FB7185] font-medium">
+              ขัดแย้งกับเคส {activeSourceCase?.caseCode} (ระบุผู้รับช่วงต่อเป็น {conflictTargetEmp?.name ?? activeSourceCase?.targetEmployeeId}) — กรุณาเลือกผู้รับช่วงต่อให้ตรงกันก่อนส่งแผน
+            </span>
+          ) : linkedCase ? (
             <span className="font-mono font-semibold text-[#A5B4FC]">
               {linkedCase.caseCode} ({linkedCase.caseType === 'offboarding' ? 'Offboarding' : 'Internal Transfer'})
             </span>

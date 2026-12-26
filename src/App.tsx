@@ -37,7 +37,7 @@ import { AssistantView } from './components/AssistantView';
 import { AuditView } from './components/AuditView';
 import { CreateTransferModal } from './components/CreateTransferModal';
 
-const STORAGE_KEY = 'accessflow_ai_workspace_v2';
+const STORAGE_KEY = 'accessflow_ai_workspace_v3';
 
 interface ToastState {
   message: string;
@@ -270,9 +270,23 @@ export default function App() {
     const diff = comparePermissions(srcEnts, tgtEnts);
     const ts = formatCurrentTimestamp();
 
-    // P1-1 Fix: Never silently fall back to 'case-01'. Bind to exact active case
-    // for the source employee, or create a dedicated linked case if none exists.
-    let targetCase = findActiveCaseForEmployee(state.cases, sourceId);
+    // P0-2 Fix: Match active case by BOTH source AND target employee!
+    // Block submitting a conflicting plan if source already has an active case for someone else.
+    const existingForSource = findActiveCaseForEmployee(state.cases, sourceId);
+    if (existingForSource && existingForSource.targetEmployeeId !== targetId) {
+      const currentTarget = state.employees.find(
+        (e) => e.id === existingForSource.targetEmployeeId
+      );
+      showToast(
+        `ไม่สามารถส่งแผนได้: ${sourceEmp.name} มีเคส ${existingForSource.caseCode} ที่ระบุผู้รับช่วงต่อเป็น "${
+          currentTarget?.name ?? existingForSource.targetEmployeeId
+        }" อยู่แล้ว กรุณาเปลี่ยนผู้รับช่วงต่อให้ตรงกัน`,
+        'error'
+      );
+      return;
+    }
+
+    let targetCase = existingForSource;
     let createdCase: TransferCase | null = null;
     let createdChecklists: ChecklistItem[] = [];
 
@@ -369,6 +383,7 @@ export default function App() {
         requestedAt: ts,
         requestedBy: 'AccessFlow Planner',
         entitlementId: row.entitlement.id,
+        requestedRole: isRevoke ? undefined : row.entitlement.permissionRole,
         approvalSteps: steps,
         currentStepIndex: 0,
       });
@@ -520,10 +535,61 @@ export default function App() {
               ...item,
               completed: !item.completed,
               completedAt: !item.completed ? ts : undefined,
+              evidenceStatus: !item.completed ? item.evidenceStatus ?? 'pending' : undefined,
+              verifiedAt: !item.completed ? item.verifiedAt : undefined,
+              verifiedBy: !item.completed ? item.verifiedBy : undefined,
             }
           : item
       ),
     }));
+  };
+
+  const handleVerifyChecklistEvidence = (
+    itemId: string,
+    evidenceNote: string,
+    verifiedBy: string
+  ) => {
+    const note = evidenceNote.trim();
+    if (!note) {
+      showToast('กรุณาระบุเลขอ้างอิงหรือรายละเอียดหลักฐานก่อนยืนยัน', 'error');
+      return;
+    }
+    const ts = formatCurrentTimestamp();
+    const targetItem = state.checklists.find((i) => i.id === itemId);
+    if (!targetItem) return;
+
+    setState((prev) => ({
+      ...prev,
+      checklists: prev.checklists.map((item) =>
+        item.id === itemId
+          ? {
+              ...item,
+              completed: true,
+              completedAt: item.completedAt ?? ts,
+              evidenceStatus: 'verified',
+              evidenceNote: note,
+              verifiedBy,
+              verifiedAt: ts,
+            }
+          : item
+      ),
+      auditLogs: [
+        {
+          id: `aud-${Date.now()}`,
+          timestamp: ts,
+          actor: verifiedBy,
+          actorRole: 'Evidence Verification',
+          action: `ยืนยันหลักฐานเช็กลิสต์`,
+          category: 'checklist',
+          system: 'Workflow',
+          targetEmployee: targetItem.assignee,
+          detail: `${targetItem.title} — หลักฐาน: ${note}`,
+        },
+        ...prev.auditLogs,
+      ],
+    }));
+
+    showToast('ยืนยันหลักฐาน (Evidence) และบันทึก Audit เรียบร้อยแล้ว');
   };
 
   const handleCompleteCase = (caseId: string) => {
@@ -817,6 +883,7 @@ export default function App() {
               selectedCaseId={selectedCaseId}
               onSelectCaseId={setSelectedCaseId}
               onToggleItem={handleToggleChecklistItem}
+              onVerifyEvidence={handleVerifyChecklistEvidence}
               onCompleteCase={handleCompleteCase}
             />
           )}

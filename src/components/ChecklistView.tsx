@@ -1,4 +1,12 @@
-import { AlertTriangle, CheckCircle2, Circle, FileCheck2, ShieldAlert } from 'lucide-react';
+import { useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Circle,
+  FileCheck2,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react';
 import type { ChecklistGroup, WorkspaceState } from '../types';
 import {
   computeChecklistProgress,
@@ -12,6 +20,7 @@ interface ChecklistViewProps {
   selectedCaseId: string;
   onSelectCaseId: (caseId: string) => void;
   onToggleItem: (itemId: string) => void;
+  onVerifyEvidence: (itemId: string, evidenceNote: string, verifiedBy: string) => void;
   onCompleteCase: (caseId: string) => void;
 }
 
@@ -31,8 +40,12 @@ export function ChecklistView({
   selectedCaseId,
   onSelectCaseId,
   onToggleItem,
+  onVerifyEvidence,
   onCompleteCase,
 }: ChecklistViewProps) {
+  const [evidenceDrafts, setEvidenceDrafts] = useState<Record<string, string>>({});
+  const [verifierName, setVerifierName] = useState('เอกชัย บุญมี');
+
   const currentCase =
     state.cases.find((c) => c.id === selectedCaseId) ?? state.cases[0];
   const srcEmp = state.employees.find((e) => e.id === currentCase?.sourceEmployeeId);
@@ -60,7 +73,7 @@ export function ChecklistView({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-[#F8FAFC]">เช็กลิสต์ปิดบัญชีและส่งมอบงาน</h1>
           <p className="mt-1 text-sm text-[#94A3B8]">
-            ตรวจสอบความครบถ้วนของงานทั้ง 6 ขั้นตอนก่อนปิดบัญชีเดิมและออกรายงาน Audit
+            ตรวจสอบความครบถ้วนและยืนยันหลักฐาน (Evidence) ทั้ง 6 ขั้นตอนก่อนปิดบัญชีเดิมและออกรายงาน Audit
           </p>
         </div>
 
@@ -147,8 +160,8 @@ export function ChecklistView({
               ไม่สามารถปิดเคสได้จนกว่าจะแก้ไขเงื่อนไขบังคับครบทั้ง {blockers.length} ข้อ
             </div>
             <ul className="space-y-1.5 text-xs text-[#FECDD3] pl-6 list-disc">
-              {blockers.map((b) => (
-                <li key={b.code}>
+              {blockers.map((b, idx) => (
+                <li key={`${b.code}-${idx}`}>
                   <span className="font-medium">{b.label}</span>
                   <span className="text-[#FDA4AF]/80"> — {b.detail}</span>
                 </li>
@@ -158,13 +171,30 @@ export function ChecklistView({
         )}
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-[#23283A]">
-          <span className="text-xs text-[#94A3B8]">
-            {currentCase.status === 'completed'
-              ? 'เคสนี้ปิดบัญชีและออกรายงาน Audit เรียบร้อยแล้ว'
-              : blockers.length > 0
-              ? `ยังติดเงื่อนไขบังคับ ${blockers.length} ข้อก่อนปิดบัญชีได้`
-              : 'เงื่อนไขบังคับทั้งหมดครบถ้วนแล้ว สามารถยืนยันปิดบัญชีได้'}
-          </span>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-[#94A3B8]">
+            <span>
+              {currentCase.status === 'completed'
+                ? 'เคสนี้ปิดบัญชีและออกรายงาน Audit เรียบร้อยแล้ว'
+                : blockers.length > 0
+                ? `ยังติดเงื่อนไขบังคับ ${blockers.length} ข้อก่อนปิดบัญชีได้`
+                : 'เงื่อนไขบังคับและหลักฐานทั้งหมดครบถ้วนแล้ว สามารถยืนยันปิดบัญชีได้'}
+            </span>
+            {currentCase.status !== 'completed' && (
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[#94A3B8]">
+                <span>ผู้ตรวจหลักฐาน:</span>
+                <select
+                  aria-label="ผู้ยืนยันหลักฐาน"
+                  value={verifierName}
+                  onChange={(e) => setVerifierName(e.target.value)}
+                  className="h-7 px-2 rounded border border-[#2F364E] bg-[#171B28] text-xs text-[#E2E8F0]"
+                >
+                  <option value="เอกชัย บุญมี">เอกชัย บุญมี</option>
+                  <option value="นพดล รัตนชัย">นพดล รัตนชัย</option>
+                  <option value="พิมพ์ลภัส ทรงธรรม">พิมพ์ลภัส ทรงธรรม</option>
+                </select>
+              </label>
+            )}
+          </div>
 
           {currentCase.status !== 'completed' && (
             <button
@@ -234,35 +264,85 @@ export function ChecklistView({
                 </span>
               </div>
               <ul className="divide-y divide-[#1E2334]">
-                {groupItems.map((item) => (
-                  <li key={item.id} className="p-4 hover:bg-[#191E2D] transition-colors">
-                    <button
-                      type="button"
-                      onClick={() => onToggleItem(item.id)}
-                      className="w-full text-left flex items-start gap-3 cursor-pointer group"
-                    >
-                      {item.completed ? (
-                        <CheckCircle2 className="w-5 h-5 text-[#34D399] shrink-0 mt-0.5" />
-                      ) : (
-                        <Circle className="w-5 h-5 text-[#475569] group-hover:text-[#818CF8] shrink-0 mt-0.5" />
+                {groupItems.map((item) => {
+                  const verified = item.evidenceStatus === 'verified';
+                  return (
+                    <li key={item.id} className="p-4 hover:bg-[#191E2D] transition-colors space-y-2.5">
+                      <button
+                        type="button"
+                        onClick={() => onToggleItem(item.id)}
+                        className="w-full text-left flex items-start gap-3 cursor-pointer group"
+                      >
+                        {item.completed ? (
+                          <CheckCircle2 className="w-5 h-5 text-[#34D399] shrink-0 mt-0.5" />
+                        ) : (
+                          <Circle className="w-5 h-5 text-[#475569] group-hover:text-[#818CF8] shrink-0 mt-0.5" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`text-sm font-medium ${
+                                item.completed ? 'line-through text-[#64748B]' : 'text-[#F1F5F9]'
+                              }`}
+                            >
+                              {item.title}
+                            </span>
+                            {item.mandatory && verified && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[#10B981]/12 border border-[#10B981]/30 text-[#34D399]">
+                                <ShieldCheck className="w-3 h-3" />
+                                ยืนยันหลักฐานแล้ว
+                              </span>
+                            )}
+                            {item.mandatory && item.completed && !verified && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[#F59E0B]/12 border border-[#F59E0B]/30 text-[#FBBF24]">
+                                รอหลักฐานยืนยัน
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-[#94A3B8] mt-0.5">{item.description}</p>
+                          <div className="text-[11px] text-[#64748B] mt-1.5 font-mono tabular-nums">
+                            ผู้รับผิดชอบ: {item.assignee} · กำหนด {item.dueDate}
+                            {item.completedAt ? ` · เสร็จเมื่อ ${item.completedAt}` : ''}
+                          </div>
+                        </div>
+                      </button>
+
+                      {/* P1-2 Evidence Verification Box */}
+                      {item.mandatory && verified && item.evidenceNote && (
+                        <div className="ml-8 text-[11px] text-[#94A3B8] bg-[#0F121B] border border-[#23283A] rounded-md px-3 py-1.5">
+                          <span className="text-[#34D399] font-medium">หลักฐาน:</span> {item.evidenceNote}
+                          {item.verifiedBy ? ` · ตรวจโดย ${item.verifiedBy}` : ''}
+                          {item.verifiedAt ? ` (${item.verifiedAt})` : ''}
+                        </div>
                       )}
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className={`text-sm font-medium ${
-                            item.completed ? 'line-through text-[#64748B]' : 'text-[#F1F5F9]'
-                          }`}
-                        >
-                          {item.title}
+
+                      {item.mandatory && item.completed && !verified && (
+                        <div className="ml-8 flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            aria-label={`ระบุหลักฐานสำหรับ ${item.title}`}
+                            placeholder="ระบุเลขอ้างอิง/หลักฐาน เช่น ENTRA-LOG-992"
+                            value={evidenceDrafts[item.id] ?? ''}
+                            onChange={(e) =>
+                              setEvidenceDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))
+                            }
+                            className="flex-1 h-8 px-2.5 rounded-md border border-[#2F364E] bg-[#0F121B] text-xs text-[#F1F5F9] placeholder:text-[#64748B]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onVerifyEvidence(item.id, evidenceDrafts[item.id] ?? '', verifierName);
+                              setEvidenceDrafts((prev) => ({ ...prev, [item.id]: '' }));
+                            }}
+                            className="h-8 px-3 rounded-md bg-[#6366F1] text-white text-xs font-medium hover:bg-[#4F46E5] transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            ยืนยันหลักฐาน
+                          </button>
                         </div>
-                        <p className="text-xs text-[#94A3B8] mt-0.5">{item.description}</p>
-                        <div className="text-[11px] text-[#64748B] mt-1.5 font-mono tabular-nums">
-                          ผู้รับผิดชอบ: {item.assignee} · กำหนด {item.dueDate}
-                          {item.completedAt ? ` · เสร็จเมื่อ ${item.completedAt}` : ''}
-                        </div>
-                      </div>
-                    </button>
-                  </li>
-                ))}
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           );

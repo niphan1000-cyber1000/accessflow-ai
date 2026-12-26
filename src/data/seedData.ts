@@ -556,6 +556,7 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       requestedAt: '2026-12-24 10:15',
       requestedBy: 'พิมพ์ลภัส ทรงธรรม',
       entitlementId: 'ent-01',
+      requestedRole: 'Edit',
     },
     {
       id: 'apr-02',
@@ -674,6 +675,10 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       mandatory: true,
       completed: true,
       completedAt: '2026-12-18 11:20',
+      evidenceStatus: 'verified',
+      evidenceNote: 'HR-REQ-2026-1042 ยืนยันวันพ้นสภาพโดยผู้จัดการฝ่ายการเงิน',
+      verifiedBy: 'พิมพ์ลภัส ทรงธรรม',
+      verifiedAt: '2026-12-18 11:25',
     },
     {
       id: 'chk-02',
@@ -687,6 +692,10 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       mandatory: true,
       completed: true,
       completedAt: '2026-12-20 15:05',
+      evidenceStatus: 'verified',
+      evidenceNote: 'DISC-SCAN-884 ตรวจพบสิทธิ์ 7 รายการ และทรัพย์สิน 4 รายการ',
+      verifiedBy: 'เอกชัย บุญมี',
+      verifiedAt: '2026-12-20 15:10',
     },
     {
       id: 'chk-03',
@@ -700,6 +709,10 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       mandatory: true,
       completed: true,
       completedAt: '2026-12-23 16:40',
+      evidenceStatus: 'verified',
+      evidenceNote: 'SEC-LP-2026-041 บล็อกการโอนอัตโนมัติแล้ว',
+      verifiedBy: 'เอกชัย บุญมี',
+      verifiedAt: '2026-12-23 16:45',
     },
     {
       id: 'chk-04',
@@ -762,6 +775,10 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       mandatory: true,
       completed: true,
       completedAt: '2026-12-21 14:30',
+      evidenceStatus: 'verified',
+      evidenceNote: 'HR-TRF-2026-042 ลงนามโดยหัวหน้าทั้งสองแผนก',
+      verifiedBy: 'พิมพ์ลภัส ทรงธรรม',
+      verifiedAt: '2026-12-21 14:35',
     },
     {
       id: 'chk-09',

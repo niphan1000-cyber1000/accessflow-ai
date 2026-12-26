@@ -89,13 +89,44 @@ export function canApproverDecide(
   }
   const activeRole = getActiveApprovalRole(request);
   const roles = getDemoApproverRoles(approverName);
-  if (roles.length > 0 && !roles.includes(activeRole)) {
+  // Fail-closed: unknown approver or empty role set is ALWAYS denied.
+  if (roles.length === 0) {
+    return {
+      allowed: false,
+      reason: `ไม่พบสิทธิ์บทบาทผู้อนุมัติสำหรับ "${approverName}" — ปฏิเสธโดยอัตโนมัติ (Fail-Closed)`,
+    };
+  }
+  if (!roles.includes(activeRole)) {
     return {
       allowed: false,
       reason: `ขั้นตอนนี้ต้องพิจารณาโดย "${activeRole}" เท่านั้น`,
     };
   }
   return { allowed: true };
+}
+
+/**
+ * Coarse permission rank used to prevent accidental privilege downgrades
+ * when a successor already holds equal or higher access on the same resource.
+ */
+export function getPermissionRank(role: string): number {
+  const normalized = role.toLowerCase();
+  if (/(global|breakglass|workspace admin|repository admin|\badmin\b|\bowner\b)/.test(normalized)) {
+    return 5;
+  }
+  if (/(approver|full access|send as)/.test(normalized)) {
+    return 4;
+  }
+  if (/(edit|write|maintainer|member)/.test(normalized)) {
+    return 3;
+  }
+  if (/(entry|contributor)/.test(normalized)) {
+    return 2;
+  }
+  if (/(read|viewer|delegate read)/.test(normalized)) {
+    return 1;
+  }
+  return 0;
 }
 
 export function getActiveApprovalRole(request: ApprovalRequest): ApproverRole {
@@ -173,13 +204,20 @@ export function comparePermissions(
       };
     }
 
-    if (match && match.permissionRole.toLowerCase() === src.permissionRole.toLowerCase()) {
-      return {
-        entitlement: src,
-        category: 'already_granted',
-        targetCurrentRole: match.permissionRole,
-        recommendation: 'ผู้รับช่วงต่อมีสิทธิ์เทียบเท่าอยู่แล้ว ไม่ต้องสร้างคำขอซ้ำ',
-      };
+    if (match) {
+      const sameName = match.permissionRole.toLowerCase() === src.permissionRole.toLowerCase();
+      const srcRank = getPermissionRank(src.permissionRole);
+      const tgtRank = getPermissionRank(match.permissionRole);
+      if (sameName || (srcRank > 0 && tgtRank >= srcRank)) {
+        return {
+          entitlement: src,
+          category: 'already_granted',
+          targetCurrentRole: match.permissionRole,
+          recommendation: sameName
+            ? 'ผู้รับช่วงต่อมีสิทธิ์เทียบเท่าอยู่แล้ว ไม่ต้องสร้างคำขอซ้ำ'
+            : `ผู้รับช่วงต่อมีสิทธิ์ "${match.permissionRole}" ซึ่งสูงกว่า "${src.permissionRole}" อยู่แล้ว (ไม่ลดสิทธิ์)`,
+        };
+      }
     }
 
     if (!src.transferable || src.riskFlag === 'excess' || src.privilegeLevel === 'elevated') {
@@ -292,6 +330,18 @@ export function getCaseCompletionBlockers(
     });
   }
 
+  const unverifiedMandatory = checklistItems.filter(
+    (i) => i.mandatory && i.completed && i.evidenceStatus !== 'verified'
+  );
+  if (unverifiedMandatory.length > 0) {
+    blockers.push({
+      code: 'mandatory_checklist',
+      label: `รายการบังคับที่ยังไม่มีหลักฐานยืนยัน ${unverifiedMandatory.length} รายการ`,
+      detail: 'กรุณาแนบและยืนยันหลักฐาน (Evidence) สำหรับงานบังคับทุกข้อก่อนปิดเคส',
+      count: unverifiedMandatory.length,
+    });
+  }
+
   const pendingApprovals = state.approvals.filter(
     (a) => a.caseId === caseId && a.status === 'pending'
   );
@@ -334,6 +384,21 @@ export function getCaseCompletionBlockers(
       });
     }
   } else {
+    // P1-3: Prevent Privilege Accumulation on internal transfers too!
+    const residualTransferEnts = state.entitlements.filter(
+      (e) =>
+        e.employeeId === targetCase.sourceEmployeeId &&
+        (e.riskFlag === 'residual' || e.riskFlag === 'excess')
+    );
+    if (residualTransferEnts.length > 0) {
+      blockers.push({
+        code: 'residual_entitlements',
+        label: `ยังมีสิทธิ์เดิมเกินความจำเป็นหลังย้ายแผนก ${residualTransferEnts.length} รายการ`,
+        detail: residualTransferEnts.map((e) => e.resourceName).join(', '),
+        count: residualTransferEnts.length,
+      });
+    }
+
     const orphanedBySource = state.assets.filter(
       (a) => a.status === 'orphaned' && srcEmp && a.previousOwnerName === srcEmp.name
     );
@@ -496,6 +561,7 @@ function executeApprovedAccessChange(
 
     // 2. Actually grant/upgrade the entitlement on the successor employee in demo state
     if (sourceEnt && targetEmp) {
+      const desiredRole = target.requestedRole?.trim() || sourceEnt.permissionRole;
       const existingIdx = updatedEntitlements.findIndex(
         (e) =>
           e.employeeId === targetEmp.id &&
@@ -505,25 +571,41 @@ function executeApprovedAccessChange(
 
       if (existingIdx >= 0) {
         const existing = updatedEntitlements[existingIdx];
-        updatedEntitlements = updatedEntitlements.map((e, i) =>
-          i === existingIdx
-            ? {
-                ...existing,
-                permissionRole: sourceEnt.permissionRole,
-                privilegeLevel: sourceEnt.privilegeLevel,
-                riskFlag: 'normal',
-                lastUsed: timestamp.slice(0, 10),
-                remediationNote: `ปรับสิทธิ์ตามคำขอ ${target.requestCode} จาก ${existing.permissionRole} เป็น ${sourceEnt.permissionRole}`,
-              }
-            : e
-        );
+        const existingRank = getPermissionRank(existing.permissionRole);
+        const desiredRank = getPermissionRank(desiredRole);
+        // P1-1: Never accidentally downgrade an existing higher-privilege role.
+        if (desiredRank > 0 && existingRank > desiredRank) {
+          updatedEntitlements = updatedEntitlements.map((e, i) =>
+            i === existingIdx
+              ? {
+                  ...existing,
+                  riskFlag: 'normal',
+                  lastUsed: timestamp.slice(0, 10),
+                  remediationNote: `คงสิทธิ์ "${existing.permissionRole}" ไว้ (สูงกว่า "${desiredRole}" ที่ขอใน ${target.requestCode})`,
+                }
+              : e
+          );
+        } else {
+          updatedEntitlements = updatedEntitlements.map((e, i) =>
+            i === existingIdx
+              ? {
+                  ...existing,
+                  permissionRole: desiredRole,
+                  privilegeLevel: sourceEnt.privilegeLevel,
+                  riskFlag: 'normal',
+                  lastUsed: timestamp.slice(0, 10),
+                  remediationNote: `ปรับสิทธิ์ตามคำขอ ${target.requestCode} จาก ${existing.permissionRole} เป็น ${desiredRole}`,
+                }
+              : e
+          );
+        }
       } else {
         const grantedEnt: AccessEntitlement = {
           id: `ent-grant-${target.requestCode}-${targetEmp.id}`,
           employeeId: targetEmp.id,
           system: sourceEnt.system,
           resourceName: sourceEnt.resourceName,
-          permissionRole: sourceEnt.permissionRole,
+          permissionRole: desiredRole,
           privilegeLevel: sourceEnt.privilegeLevel,
           riskFlag: 'normal',
           businessContext: sourceEnt.businessContext,

@@ -128,6 +128,7 @@ export interface ApprovalRequest {
   decisionNote?: string;
   entitlementId?: string;
   assetId?: string;
+  requestedRole?: string;
   approvalSteps?: ApprovalStep[];
   currentStepIndex?: number;
 }
@@ -144,6 +145,10 @@ export interface ChecklistItem {
   mandatory: boolean;
   completed: boolean;
   completedAt?: string;
+  evidenceStatus?: 'pending' | 'verified' | 'rejected';
+  evidenceNote?: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
 }
 
 export interface AuditLogEntry {

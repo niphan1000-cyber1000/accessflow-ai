@@ -285,7 +285,7 @@ test('P0-2: getCaseCompletionBlockers blocks closing incomplete case and allows 
   const resolved: WorkspaceState = {
     ...INITIAL_WORKSPACE_STATE,
     checklists: INITIAL_WORKSPACE_STATE.checklists.map((c) =>
-      c.caseId === 'case-01' ? { ...c, completed: true } : c
+      c.caseId === 'case-01' ? { ...c, completed: true, evidenceStatus: 'verified' } : c
     ),
     approvals: INITIAL_WORKSPACE_STATE.approvals.map((a) =>
       a.caseId === 'case-01' ? { ...a, status: 'approved' } : a
@@ -336,3 +336,165 @@ test('hasDuplicatePendingApproval detects duplicates and computeContinuityImpact
   assert.ok(impacts.some((i) => i.system === 'ERP'));
   assert.ok(impacts.some((i) => i.system === 'Power BI'));
 });
+
+test('P0-1 (Audit #2): fail-closed guardrails reject unknown approver with no registered roles', () => {
+  const res = evaluateApprovalDecision(
+    INITIAL_WORKSPACE_STATE,
+    'apr-01',
+    'approved',
+    'ผู้ใช้งานไม่ทราบสิทธิ์',
+    'พยายามข้ามการตรวจบทบาท',
+    '2026-12-25 18:40:00',
+    { enforceGuardrails: true }
+  );
+  assert.equal(res.changed, false);
+  assert.ok(res.error?.includes('Fail-Closed'));
+});
+
+test('P1-1 (Audit #2): permission hierarchy never downgrades successor who already holds higher role', () => {
+  const source: AccessEntitlement[] = [
+    {
+      id: 'src-read',
+      employeeId: 'e1',
+      system: 'SharePoint',
+      resourceName: 'Q4 Budget',
+      permissionRole: 'Read',
+      privilegeLevel: 'standard',
+      riskFlag: 'normal',
+      businessContext: '',
+      lastUsed: '2026-12-20',
+      systemOwner: 'Owner',
+      transferable: true,
+    },
+  ];
+  const target: AccessEntitlement[] = [
+    {
+      id: 'tgt-owner',
+      employeeId: 'e2',
+      system: 'SharePoint',
+      resourceName: 'Q4 Budget',
+      permissionRole: 'Owner',
+      privilegeLevel: 'elevated',
+      riskFlag: 'normal',
+      businessContext: '',
+      lastUsed: '2026-12-20',
+      systemOwner: 'Owner',
+      transferable: true,
+    },
+  ];
+
+  const diff = comparePermissions(source, target);
+  assert.equal(diff[0].category, 'already_granted');
+  assert.ok(diff[0].recommendation.includes('ไม่ลดสิทธิ์'));
+
+  // Also ensure executeApprovedAccessChange won't downgrade even if an older request arrives
+  const downgradeAttempt: WorkspaceState = {
+    ...INITIAL_WORKSPACE_STATE,
+    entitlements: [...source, ...target],
+    employees: [
+      ...INITIAL_WORKSPACE_STATE.employees,
+      {
+        id: 'e1',
+        employeeCode: 'E1',
+        name: 'ต้นทาง ทดสอบ',
+        nameEn: 'Src',
+        email: 'src@test',
+        department: 'Fin',
+        role: 'Analyst',
+        managerName: 'Mgr',
+        status: 'offboarding',
+        initials: 'ตท',
+        location: 'BKK',
+        lastActive: '2026-12-20',
+      },
+      {
+        id: 'e2',
+        employeeCode: 'E2',
+        name: 'ปลายทาง ทดสอบ',
+        nameEn: 'Tgt',
+        email: 'tgt@test',
+        department: 'Fin',
+        role: 'Lead',
+        managerName: 'Mgr',
+        status: 'active',
+        initials: 'ปท',
+        location: 'BKK',
+        lastActive: '2026-12-20',
+      },
+    ],
+    approvals: [
+      {
+        id: 'apr-down',
+        requestCode: 'APR-DOWN',
+        caseId: 'case-01',
+        actionType: 'transfer_access',
+        system: 'SharePoint',
+        itemName: 'Q4 Budget',
+        fromEmployeeName: 'ต้นทาง ทดสอบ',
+        toEmployeeName: 'ปลายทาง ทดสอบ',
+        permissionDetail: 'Read',
+        riskLevel: 'low',
+        approverRole: 'หัวหน้าสายงาน',
+        justification: 'ทดสอบกันลดสิทธิ์',
+        status: 'pending',
+        requestedAt: '2026-12-25 18:45:00',
+        entitlementId: 'src-read',
+        requestedRole: 'Read',
+      },
+    ],
+  };
+
+  const after = applyApprovalDecision(
+    downgradeAttempt,
+    'apr-down',
+    'approved',
+    'นพดล รัตนชัย',
+    'อนุมัติ',
+    '2026-12-25 18:46:00'
+  );
+  const tgtEnt = after.entitlements.find((e) => e.id === 'tgt-owner');
+  assert.equal(tgtEnt?.permissionRole, 'Owner');
+});
+
+test('P1-2 (Audit #2): completed mandatory checklist items without verified evidence still block closing', () => {
+  const unverifiedResolved: WorkspaceState = {
+    ...INITIAL_WORKSPACE_STATE,
+    checklists: INITIAL_WORKSPACE_STATE.checklists.map((c) =>
+      c.caseId === 'case-01'
+        ? { ...c, completed: true, evidenceStatus: 'pending' }
+        : c
+    ),
+    approvals: INITIAL_WORKSPACE_STATE.approvals.map((a) =>
+      a.caseId === 'case-01' ? { ...a, status: 'approved' } : a
+    ),
+    entitlements: INITIAL_WORKSPACE_STATE.entitlements.filter(
+      (e) =>
+        !(
+          e.employeeId === 'emp-01' &&
+          (e.riskFlag === 'residual' || e.riskFlag === 'excess' || e.privilegeLevel === 'admin')
+        )
+    ),
+    assets: INITIAL_WORKSPACE_STATE.assets.map((a) =>
+      a.currentOwnerId === 'emp-01' ? { ...a, currentOwnerId: 'emp-02', status: 'transferred' } : a
+    ),
+  };
+
+  const blockers = getCaseCompletionBlockers(unverifiedResolved, 'case-01');
+  assert.equal(blockers.length, 1);
+  assert.ok(blockers[0].label.includes('หลักฐาน'));
+
+  const verifiedResolved: WorkspaceState = {
+    ...unverifiedResolved,
+    checklists: unverifiedResolved.checklists.map((c) =>
+      c.caseId === 'case-01' ? { ...c, evidenceStatus: 'verified' } : c
+    ),
+  };
+  assert.deepEqual(getCaseCompletionBlockers(verifiedResolved, 'case-01'), []);
+});
+
+test('P1-3 (Audit #2): internal transfer case blocks closing when excess/residual privileges remain', () => {
+  // case-02 (ศิริพร ชัยเจริญ) has internal_transfer and excess entitlement ent-12
+  const blockers = getCaseCompletionBlockers(INITIAL_WORKSPACE_STATE, 'case-02');
+  assert.ok(blockers.some((b) => b.code === 'residual_entitlements'));
+});
+
