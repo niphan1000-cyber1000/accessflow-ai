@@ -180,19 +180,27 @@ export function ChecklistView({
                 : 'เงื่อนไขบังคับและหลักฐานทั้งหมดครบถ้วนแล้ว สามารถยืนยันปิดบัญชีได้'}
             </span>
             {currentCase.status !== 'completed' && (
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-[#94A3B8]">
-                <span>ผู้ตรวจหลักฐาน:</span>
-                <select
-                  aria-label="ผู้ยืนยันหลักฐาน"
-                  value={verifierName}
-                  onChange={(e) => setVerifierName(e.target.value)}
-                  className="h-7 px-2 rounded border border-[#2F364E] bg-[#171B28] text-xs text-[#E2E8F0]"
-                >
-                  <option value="เอกชัย บุญมี">เอกชัย บุญมี</option>
-                  <option value="นพดล รัตนชัย">นพดล รัตนชัย</option>
-                  <option value="พิมพ์ลภัส ทรงธรรม">พิมพ์ลภัส ทรงธรรม</option>
-                </select>
-              </label>
+              <div className="inline-flex flex-wrap items-center gap-2 rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-2.5 py-1.5 text-[11px] text-[#FDE68A]">
+                <span className="font-semibold text-[#FBBF24]">
+                  โหมดสาธิต (Simulated Verification):
+                </span>
+                <label className="inline-flex items-center gap-1.5">
+                  <span>ผู้ตรวจหลักฐาน:</span>
+                  <select
+                    aria-label="ผู้ยืนยันหลักฐาน"
+                    value={verifierName}
+                    onChange={(e) => setVerifierName(e.target.value)}
+                    className="h-7 px-2 rounded border border-[#F59E0B]/40 bg-[#171B28] text-xs text-[#E2E8F0]"
+                  >
+                    <option value="เอกชัย บุญมี">เอกชัย บุญมี</option>
+                    <option value="นพดล รัตนชัย">นพดล รัตนชัย</option>
+                    <option value="พิมพ์ลภัส ทรงธรรม">พิมพ์ลภัส ทรงธรรม</option>
+                  </select>
+                </label>
+                <span className="text-[#FDE68A]/80">
+                  (ระบบจริงจะดึงตัวตนจาก SSO และหลักฐานจากระบบต้นทางอัตโนมัติ)
+                </span>
+              </div>
             )}
           </div>
 

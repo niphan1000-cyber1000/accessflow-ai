@@ -14,6 +14,7 @@ import {
   computeContinuityImpacts,
   type PermissionDiffCategory,
 } from '../utils/accessLogic';
+import { postJsonApi } from '../utils/apiClient';
 import { Avatar } from './Avatar';
 import { SystemIcon } from './SystemIcon';
 
@@ -105,10 +106,9 @@ export function MappingView({
     setAiResult(null);
 
     try {
-      const response = await fetch('/api/ai/analyze-transfer', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const result = await postJsonApi<{ analysis?: AiAnalysisResult; error?: string }>(
+        '/api/ai/analyze-transfer',
+        {
           sourceEmployee: sourceEmp.name,
           sourceRole: sourceEmp.role,
           targetEmployee: targetEmp.name,
@@ -126,21 +126,16 @@ export function MappingView({
             name: a.name,
             criticality: a.criticality,
           })),
-        }),
-      });
+        }
+      );
 
-      const data = (await response.json()) as {
-        analysis?: AiAnalysisResult;
-        error?: string;
-      };
-
-      if (!response.ok || !data.analysis) {
-        setAiError(data.error ?? 'ไม่สามารถวิเคราะห์ด้วย AI ได้ในขณะนี้');
+      if (!result.ok || !result.data?.analysis) {
+        setAiError(result.error ?? 'ไม่สามารถวิเคราะห์ด้วย AI ได้ในขณะนี้');
         return;
       }
 
-      setAiResult(data.analysis);
-      onRecordAiAudit(sourceEmp.name, targetEmp.name, data.analysis.riskLevel);
+      setAiResult(result.data.analysis);
+      onRecordAiAudit(sourceEmp.name, targetEmp.name, result.data.analysis.riskLevel);
     } catch {
       setAiError('เกิดปัญหาในการเชื่อมต่อเซิร์ฟเวอร์ กรุณาลองใหม่อีกครั้ง');
     } finally {

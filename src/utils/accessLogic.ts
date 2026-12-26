@@ -39,7 +39,12 @@ export interface RiskSummary {
 }
 
 export interface CaseBlocker {
-  code: 'mandatory_checklist' | 'pending_approvals' | 'residual_entitlements' | 'critical_assets';
+  code:
+    | 'mandatory_checklist'
+    | 'pending_approvals'
+    | 'residual_entitlements'
+    | 'active_entitlements'
+    | 'critical_assets';
   label: string;
   detail: string;
   count: number;
@@ -60,6 +65,8 @@ export interface ApprovalDecisionOutcome {
   error?: string;
 }
 
+export type RoleComparison = 'higher' | 'equal' | 'lower' | 'incomparable' | 'unknown';
+
 /**
  * Simulated demo role directory. In production this must be replaced by
  * server-verified Microsoft Entra ID SSO claims and backend RBAC.
@@ -70,8 +77,87 @@ export const DEMO_APPROVER_ROLES: Record<string, ApproverRole[]> = {
   'พิมพ์ลภัส ทรงธรรม': ['หัวหน้าสายงาน'],
 };
 
+/**
+ * System-scoped permission catalog. Roles from different systems are never
+ * compared directly, and unrecognized roles always fail-safe to manual review.
+ */
+export const SYSTEM_PERMISSION_CATALOG: Record<EnterpriseSystem, Record<string, number>> = {
+  SharePoint: {
+    'read only': 1,
+    read: 1,
+    viewer: 1,
+    edit: 2,
+    owner: 3,
+  },
+  OneDrive: {
+    'read only': 1,
+    read: 1,
+    edit: 2,
+    owner: 3,
+  },
+  Teams: {
+    member: 1,
+    owner: 2,
+  },
+  'Shared Mailbox': {
+    'delegate read': 1,
+    'full access': 2,
+    'full access & send as': 3,
+  },
+  ERP: {
+    'entry / viewer': 1,
+    viewer: 1,
+    'approver (ไม่เกิน 500,000 บาท)': 2,
+  },
+  'Power BI': {
+    viewer: 1,
+    'workspace admin': 2,
+  },
+  'Entra ID': {
+    'group member': 1,
+    'privileged group member': 2,
+    'global breakglass': 3,
+  },
+  GitHub: {
+    'write / maintainer': 1,
+    'repository admin': 2,
+  },
+};
+
+export function compareSystemRoles(
+  system: EnterpriseSystem,
+  targetCurrentRole: string,
+  requestedRole: string
+): RoleComparison {
+  const catalog = SYSTEM_PERMISSION_CATALOG[system];
+  if (!catalog) return 'unknown';
+
+  const tgtKey = targetCurrentRole.trim().toLowerCase();
+  const reqKey = requestedRole.trim().toLowerCase();
+
+  if (tgtKey === reqKey) return 'equal';
+
+  const tgtRank = catalog[tgtKey];
+  const reqRank = catalog[reqKey];
+  if (tgtRank === undefined || reqRank === undefined) {
+    return 'unknown';
+  }
+
+  if (tgtRank > reqRank) return 'higher';
+  if (tgtRank < reqRank) return 'lower';
+  return 'incomparable';
+}
+
 export function getDemoApproverRoles(approverName: string): ApproverRole[] {
   return DEMO_APPROVER_ROLES[approverName] ?? [];
+}
+
+export function getActiveApprovalRole(request: ApprovalRequest): ApproverRole {
+  if (request.approvalSteps && request.approvalSteps.length > 0) {
+    const idx = Math.min(request.currentStepIndex ?? 0, request.approvalSteps.length - 1);
+    return request.approvalSteps[idx].role;
+  }
+  return request.approverRole;
 }
 
 export function canApproverDecide(
@@ -103,38 +189,6 @@ export function canApproverDecide(
     };
   }
   return { allowed: true };
-}
-
-/**
- * Coarse permission rank used to prevent accidental privilege downgrades
- * when a successor already holds equal or higher access on the same resource.
- */
-export function getPermissionRank(role: string): number {
-  const normalized = role.toLowerCase();
-  if (/(global|breakglass|workspace admin|repository admin|\badmin\b|\bowner\b)/.test(normalized)) {
-    return 5;
-  }
-  if (/(approver|full access|send as)/.test(normalized)) {
-    return 4;
-  }
-  if (/(edit|write|maintainer|member)/.test(normalized)) {
-    return 3;
-  }
-  if (/(entry|contributor)/.test(normalized)) {
-    return 2;
-  }
-  if (/(read|viewer|delegate read)/.test(normalized)) {
-    return 1;
-  }
-  return 0;
-}
-
-export function getActiveApprovalRole(request: ApprovalRequest): ApproverRole {
-  if (request.approvalSteps && request.approvalSteps.length > 0) {
-    const idx = Math.min(request.currentStepIndex ?? 0, request.approvalSteps.length - 1);
-    return request.approvalSteps[idx].role;
-  }
-  return request.approverRole;
 }
 
 export function buildApprovalSteps(
@@ -179,7 +233,7 @@ export function hasDuplicatePendingApproval(
 
 /**
  * Pure least-privilege comparison between an outgoing/transferring employee
- * and their successor. Never recommends auto-transferring admin or residual access.
+ * and their successor using system-scoped permission catalogs.
  */
 export function comparePermissions(
   sourceEntitlements: AccessEntitlement[],
@@ -205,17 +259,24 @@ export function comparePermissions(
     }
 
     if (match) {
-      const sameName = match.permissionRole.toLowerCase() === src.permissionRole.toLowerCase();
-      const srcRank = getPermissionRank(src.permissionRole);
-      const tgtRank = getPermissionRank(match.permissionRole);
-      if (sameName || (srcRank > 0 && tgtRank >= srcRank)) {
+      const comparison = compareSystemRoles(src.system, match.permissionRole, src.permissionRole);
+      if (comparison === 'equal' || comparison === 'higher') {
         return {
           entitlement: src,
           category: 'already_granted',
           targetCurrentRole: match.permissionRole,
-          recommendation: sameName
-            ? 'ผู้รับช่วงต่อมีสิทธิ์เทียบเท่าอยู่แล้ว ไม่ต้องสร้างคำขอซ้ำ'
-            : `ผู้รับช่วงต่อมีสิทธิ์ "${match.permissionRole}" ซึ่งสูงกว่า "${src.permissionRole}" อยู่แล้ว (ไม่ลดสิทธิ์)`,
+          recommendation:
+            comparison === 'equal'
+              ? 'ผู้รับช่วงต่อมีสิทธิ์เทียบเท่าอยู่แล้ว ไม่ต้องสร้างคำขอซ้ำ'
+              : `ผู้รับช่วงต่อมีสิทธิ์ "${match.permissionRole}" ซึ่งสูงกว่า "${src.permissionRole}" อยู่แล้ว (ไม่ลดสิทธิ์)`,
+        };
+      }
+      if (comparison === 'unknown' || comparison === 'incomparable') {
+        return {
+          entitlement: src,
+          category: 'review_required',
+          targetCurrentRole: match.permissionRole,
+          recommendation: `ไม่สามารถเทียบสิทธิ์ "${match.permissionRole}" กับ "${src.permissionRole}" บนระบบ ${src.system} อัตโนมัติได้ — กรุณาให้เจ้าของระบบตรวจสอบ`,
         };
       }
     }
@@ -299,6 +360,8 @@ export function computeChecklistProgress(items: ChecklistItem[]): {
 /**
  * Evaluates all mandatory conditions before an offboarding or transfer case
  * can be marked completed / deprovisioned.
+ * For offboarding, ALL remaining active entitlements on the departing employee
+ * (including standard read/member access) block closing until removed.
  */
 export function getCaseCompletionBlockers(
   state: WorkspaceState,
@@ -355,17 +418,18 @@ export function getCaseCompletionBlockers(
   }
 
   if (targetCase.caseType === 'offboarding') {
-    const unresolvedRiskEnts = state.entitlements.filter(
-      (e) =>
-        e.employeeId === targetCase.sourceEmployeeId &&
-        (e.riskFlag === 'residual' || e.riskFlag === 'excess' || e.privilegeLevel === 'admin')
+    const remainingActiveEnts = state.entitlements.filter(
+      (e) => e.employeeId === targetCase.sourceEmployeeId
     );
-    if (unresolvedRiskEnts.length > 0) {
+    if (remainingActiveEnts.length > 0) {
       blockers.push({
-        code: 'residual_entitlements',
-        label: `ยังมีสิทธิ์ระดับสูง/ตกค้างของพนักงานเดิม ${unresolvedRiskEnts.length} รายการ`,
-        detail: unresolvedRiskEnts.map((e) => e.resourceName).join(', '),
-        count: unresolvedRiskEnts.length,
+        code: 'active_entitlements',
+        label: `ยังมีสิทธิ์ที่ Active อยู่กับพนักงานลาออก ${remainingActiveEnts.length} รายการ`,
+        detail: remainingActiveEnts
+          .map((e) => `${e.system}: ${e.resourceName}`)
+          .slice(0, 5)
+          .join(', ') + (remainingActiveEnts.length > 5 ? ` และอีก ${remainingActiveEnts.length - 5} รายการ` : ''),
+        count: remainingActiveEnts.length,
       });
     }
 
@@ -384,7 +448,7 @@ export function getCaseCompletionBlockers(
       });
     }
   } else {
-    // P1-3: Prevent Privilege Accumulation on internal transfers too!
+    // Prevent Privilege Accumulation on internal transfers too!
     const residualTransferEnts = state.entitlements.filter(
       (e) =>
         e.employeeId === targetCase.sourceEmployeeId &&
@@ -476,10 +540,60 @@ export function computeContinuityImpacts(
   return impacts;
 }
 
+/**
+ * Generates an honest, deterministic (non-AI) rule-based summary from current
+ * workspace state — works offline and on static hosts like GitHub Pages.
+ */
+export function buildRuleBasedSummary(
+  state: WorkspaceState,
+  systems: EnterpriseSystem[]
+): string {
+  const risk = computeRiskSummary(state, systems);
+  const lines: string[] = [
+    `สรุปสถานะจากกฎในเครื่อง (ไม่ใช่คำตอบจาก AI)`,
+    `• เคสที่ยังไม่ปิด: ${risk.pendingTransfers} เคส | คำขอรออนุมัติ: ${risk.pendingApprovals} รายการ`,
+    `• สิทธิ์เสี่ยง/ตกค้าง: ${risk.highRiskResidual} รายการ | ทรัพย์สินไม่มีเจ้าของ: ${risk.orphanedAssets} รายการ`,
+    '',
+    'รายละเอียดเงื่อนไขบล็อกแยกตามเคส:',
+  ];
+
+  for (const c of state.cases.filter((x) => x.status !== 'completed')) {
+    const src = state.employees.find((e) => e.id === c.sourceEmployeeId);
+    const tgt = state.employees.find((e) => e.id === c.targetEmployeeId);
+    const blockers = getCaseCompletionBlockers(state, c.id);
+    const impacts = computeContinuityImpacts(state, c.sourceEmployeeId);
+    lines.push(
+      `• ${c.caseCode} (${src?.name ?? c.sourceEmployeeId} → ${tgt?.name ?? c.targetEmployeeId}): ติดเงื่อนไข ${blockers.length} ข้อ, จุดเสี่ยงหากปิดบัญชีทันที ${impacts.length} จุด`
+    );
+    for (const b of blockers) {
+      lines.push(`  - ${b.label}`);
+    }
+  }
+
+  const residualActive = state.entitlements.filter(
+    (e) => e.riskFlag === 'residual' || e.riskFlag === 'excess'
+  );
+  if (residualActive.length > 0) {
+    lines.push('', 'รายการสิทธิ์ที่ควรเร่งทบทวน/เพิกถอน:');
+    for (const ent of residualActive.slice(0, 8)) {
+      const owner = state.employees.find((e) => e.id === ent.employeeId);
+      lines.push(
+        `  - ${ent.system} · ${ent.resourceName} (${ent.permissionRole}) — ${owner?.name ?? ent.employeeId}`
+      );
+    }
+  }
+
+  return lines.join('\n');
+}
+
+/**
+ * Neutralizes CSV cells against formula injection including leading whitespace
+ * (e.g., "   =HYPERLINK(...)", "\t+1+1").
+ */
 export function neutralizeCsvCell(value: string): string {
   const str = String(value ?? '');
-  const trimmed = str.replace(/\r?\n/g, ' ');
-  const safe = /^[=+\-@\t\r]/.test(trimmed) ? `'${trimmed}` : trimmed;
+  const singleLine = str.replace(/\r?\n/g, ' ');
+  const safe = /^\s*[=+\-@\t\r]/.test(singleLine) ? `'${singleLine}` : singleLine;
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
@@ -539,6 +653,11 @@ function executeApprovedAccessChange(
   let updatedEntitlements = state.entitlements;
   let updatedAssets = state.assets;
 
+  // P1-1: Resolve target strictly by immutable targetEmployeeId (never by mutable display name).
+  const targetEmp = target.targetEmployeeId
+    ? state.employees.find((emp) => emp.id === target.targetEmployeeId)
+    : undefined;
+
   if (target.actionType === 'revoke_access' && target.entitlementId) {
     updatedEntitlements = state.entitlements.filter((e) => e.id !== target.entitlementId);
   } else if (
@@ -546,7 +665,6 @@ function executeApprovedAccessChange(
     (target.actionType === 'grant_edit' || target.actionType === 'transfer_access')
   ) {
     const sourceEnt = state.entitlements.find((e) => e.id === target.entitlementId);
-    const targetEmp = state.employees.find((emp) => emp.name === target.toEmployeeName);
 
     // 1. Mark source entitlement as reviewed/transferred
     updatedEntitlements = state.entitlements.map((e) =>
@@ -554,12 +672,14 @@ function executeApprovedAccessChange(
         ? {
             ...e,
             riskFlag: 'normal',
-            remediationNote: `ดำเนินการโอนสิทธิ์ตามคำขอ ${target.requestCode} ให้ ${target.toEmployeeName} แล้ว`,
+            remediationNote: targetEmp
+              ? `ดำเนินการโอนสิทธิ์ตามคำขอ ${target.requestCode} ให้ ${targetEmp.name} (${targetEmp.id}) แล้ว`
+              : `ไม่พบ targetEmployeeId สำหรับคำขอ ${target.requestCode} — ยังไม่ได้เพิ่มสิทธิ์ให้ผู้รับช่วงต่อ`,
           }
         : e
     );
 
-    // 2. Actually grant/upgrade the entitlement on the successor employee in demo state
+    // 2. Grant/upgrade entitlement on successor using system-scoped catalog
     if (sourceEnt && targetEmp) {
       const desiredRole = target.requestedRole?.trim() || sourceEnt.permissionRole;
       const existingIdx = updatedEntitlements.findIndex(
@@ -571,17 +691,30 @@ function executeApprovedAccessChange(
 
       if (existingIdx >= 0) {
         const existing = updatedEntitlements[existingIdx];
-        const existingRank = getPermissionRank(existing.permissionRole);
-        const desiredRank = getPermissionRank(desiredRole);
-        // P1-1: Never accidentally downgrade an existing higher-privilege role.
-        if (desiredRank > 0 && existingRank > desiredRank) {
+        const comparison = compareSystemRoles(
+          sourceEnt.system,
+          existing.permissionRole,
+          desiredRole
+        );
+
+        if (comparison === 'higher' || comparison === 'equal') {
           updatedEntitlements = updatedEntitlements.map((e, i) =>
             i === existingIdx
               ? {
                   ...existing,
                   riskFlag: 'normal',
                   lastUsed: timestamp.slice(0, 10),
-                  remediationNote: `คงสิทธิ์ "${existing.permissionRole}" ไว้ (สูงกว่า "${desiredRole}" ที่ขอใน ${target.requestCode})`,
+                  remediationNote: `คงสิทธิ์ "${existing.permissionRole}" ไว้ (ครอบคลุมหรือสูงกว่า "${desiredRole}" ใน ${target.requestCode})`,
+                }
+              : e
+          );
+        } else if (comparison === 'unknown' || comparison === 'incomparable') {
+          // Safe stop: do not overwrite existing role when comparison is ambiguous
+          updatedEntitlements = updatedEntitlements.map((e, i) =>
+            i === existingIdx
+              ? {
+                  ...existing,
+                  remediationNote: `ต้องตรวจสอบด้วยตนเอง: ไม่สามารถเทียบ "${existing.permissionRole}" กับ "${desiredRole}" ในระบบ ${sourceEnt.system} (${target.requestCode})`,
                 }
               : e
           );
@@ -619,13 +752,12 @@ function executeApprovedAccessChange(
     }
   }
 
-  if (target.actionType === 'transfer_owner' && target.assetId) {
-    const targetEmp = state.employees.find((emp) => emp.name === target.toEmployeeName);
+  if (target.actionType === 'transfer_owner' && target.assetId && targetEmp) {
     updatedAssets = state.assets.map((asset): OwnershipAsset =>
       asset.id === target.assetId
         ? {
             ...asset,
-            currentOwnerId: targetEmp?.id ?? asset.currentOwnerId,
+            currentOwnerId: targetEmp.id,
             previousOwnerName: target.fromEmployeeName,
             status: 'transferred',
             proposedOwnerId: undefined,
@@ -639,8 +771,8 @@ function executeApprovedAccessChange(
 }
 
 /**
- * Evaluates a single approval decision with optional self-approval & role guardrails,
- * multi-step approval progression, and real entitlement/asset updates on final approval.
+ * Evaluates a single approval decision with MANDATORY fail-closed guardrails
+ * (no opt-out flag), multi-step approval progression, and immutable ID-based execution.
  */
 export function evaluateApprovalDecision(
   state: WorkspaceState,
@@ -648,8 +780,7 @@ export function evaluateApprovalDecision(
   decision: 'approved' | 'rejected',
   decidedBy: string,
   note: string,
-  timestamp: string,
-  options?: { enforceGuardrails?: boolean }
+  timestamp: string
 ): ApprovalDecisionOutcome {
   const target = state.approvals.find((a) => a.id === approvalId);
   if (!target || target.status !== 'pending') {
@@ -661,16 +792,30 @@ export function evaluateApprovalDecision(
     };
   }
 
-  if (options?.enforceGuardrails) {
-    const check = canApproverDecide(target, decidedBy);
-    if (!check.allowed) {
-      return {
-        state,
-        changed: false,
-        stepped: false,
-        error: check.reason,
-      };
-    }
+  // Mandatory fail-closed authorization & SoD check
+  const check = canApproverDecide(target, decidedBy);
+  if (!check.allowed) {
+    return {
+      state,
+      changed: false,
+      stepped: false,
+      error: check.reason,
+    };
+  }
+
+  // Require immutable targetEmployeeId for transfer/grant/owner actions on approval
+  if (
+    decision === 'approved' &&
+    target.actionType !== 'revoke_access' &&
+    (!target.targetEmployeeId ||
+      !state.employees.some((e) => e.id === target.targetEmployeeId))
+  ) {
+    return {
+      state,
+      changed: false,
+      stepped: false,
+      error: `คำขอ ${target.requestCode} ไม่มีรหัสพนักงานผู้รับช่วงต่อ (targetEmployeeId) ที่ถูกต้อง`,
+    };
   }
 
   const trimmedNote =
@@ -806,7 +951,7 @@ export function evaluateApprovalDecision(
 }
 
 /**
- * Backward-compatible wrapper returning the updated WorkspaceState directly.
+ * Convenience wrapper enforcing the exact same mandatory guardrails.
  */
 export function applyApprovalDecision(
   state: WorkspaceState,

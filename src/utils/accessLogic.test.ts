@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   applyApprovalDecision,
   buildAuditCsv,
+  buildRuleBasedSummary,
   comparePermissions,
+  compareSystemRoles,
   computeChecklistProgress,
   computeContinuityImpacts,
   computeRiskSummary,
@@ -197,8 +199,7 @@ test('P0-1 + P1-2: multi-step transfer_access waits for final step then creates 
     'approved',
     'นพดล รัตนชัย',
     'ผ่านขั้นหัวหน้าสายงาน',
-    '2026-12-25 18:10:00',
-    { enforceGuardrails: true }
+    '2026-12-25 18:10:00'
   );
   assert.equal(step1.changed, true);
   assert.equal(step1.stepped, true);
@@ -219,8 +220,7 @@ test('P0-1 + P1-2: multi-step transfer_access waits for final step then creates 
     'approved',
     'นพดล รัตนชัย',
     'เจ้าของระบบยืนยันวงเงิน',
-    '2026-12-25 18:11:00',
-    { enforceGuardrails: true }
+    '2026-12-25 18:11:00'
   );
   assert.equal(step2.stepped, true);
   assert.equal(step2.state.approvals.find((a) => a.id === 'apr-04')?.approverRole, 'IT Security');
@@ -232,8 +232,7 @@ test('P0-1 + P1-2: multi-step transfer_access waits for final step then creates 
     'approved',
     'นพดล รัตนชัย',
     'พยายามอนุมัติข้ามบทบาท',
-    '2026-12-25 18:12:00',
-    { enforceGuardrails: true }
+    '2026-12-25 18:12:00'
   );
   assert.equal(wrongRole.changed, false);
   assert.ok(wrongRole.error?.includes('IT Security'));
@@ -245,8 +244,7 @@ test('P0-1 + P1-2: multi-step transfer_access waits for final step then creates 
     'approved',
     'เอกชัย บุญมี',
     'IT Security อนุมัติเรียบร้อย',
-    '2026-12-25 18:13:00',
-    { enforceGuardrails: true }
+    '2026-12-25 18:13:00'
   );
   assert.equal(step3.changed, true);
   assert.equal(step3.stepped, false);
@@ -258,15 +256,14 @@ test('P0-1 + P1-2: multi-step transfer_access waits for final step then creates 
   assert.equal(createdEnt.permissionRole, 'Approver (ไม่เกิน 500,000 บาท)');
 });
 
-test('P0-3: enforceGuardrails blocks self-approval by requester', () => {
+test('P0-3: mandatory guardrails block self-approval by requester', () => {
   const res = evaluateApprovalDecision(
     INITIAL_WORKSPACE_STATE,
     'apr-01', // requestedBy พิมพ์ลภัส ทรงธรรม, approverRole หัวหน้าสายงาน
     'approved',
     'พิมพ์ลภัส ทรงธรรม',
     'ลองอนุมัติเอง',
-    '2026-12-25 18:15:00',
-    { enforceGuardrails: true }
+    '2026-12-25 18:15:00'
   );
   assert.equal(res.changed, false);
   assert.ok(res.error?.includes('ผู้ยื่นคำขอ'));
@@ -278,10 +275,10 @@ test('P0-2: getCaseCompletionBlockers blocks closing incomplete case and allows 
   const codes = initialBlockers.map((b) => b.code);
   assert.ok(codes.includes('mandatory_checklist'));
   assert.ok(codes.includes('pending_approvals'));
-  assert.ok(codes.includes('residual_entitlements'));
+  assert.ok(codes.includes('active_entitlements'));
   assert.ok(codes.includes('critical_assets'));
 
-  // Build resolved clone for case-01
+  // Build resolved clone for case-01 (ALL active entitlements removed for offboarding)
   const resolved: WorkspaceState = {
     ...INITIAL_WORKSPACE_STATE,
     checklists: INITIAL_WORKSPACE_STATE.checklists.map((c) =>
@@ -291,11 +288,7 @@ test('P0-2: getCaseCompletionBlockers blocks closing incomplete case and allows 
       a.caseId === 'case-01' ? { ...a, status: 'approved' } : a
     ),
     entitlements: INITIAL_WORKSPACE_STATE.entitlements.filter(
-      (e) =>
-        !(
-          e.employeeId === 'emp-01' &&
-          (e.riskFlag === 'residual' || e.riskFlag === 'excess' || e.privilegeLevel === 'admin')
-        )
+      (e) => e.employeeId !== 'emp-01'
     ),
     assets: INITIAL_WORKSPACE_STATE.assets.map((a) =>
       a.currentOwnerId === 'emp-01' ? { ...a, currentOwnerId: 'emp-02', status: 'transferred' } : a
@@ -344,8 +337,7 @@ test('P0-1 (Audit #2): fail-closed guardrails reject unknown approver with no re
     'approved',
     'ผู้ใช้งานไม่ทราบสิทธิ์',
     'พยายามข้ามการตรวจบทบาท',
-    '2026-12-25 18:40:00',
-    { enforceGuardrails: true }
+    '2026-12-25 18:40:00'
   );
   assert.equal(res.changed, false);
   assert.ok(res.error?.includes('Fail-Closed'));
@@ -432,6 +424,8 @@ test('P1-1 (Audit #2): permission hierarchy never downgrades successor who alrea
         itemName: 'Q4 Budget',
         fromEmployeeName: 'ต้นทาง ทดสอบ',
         toEmployeeName: 'ปลายทาง ทดสอบ',
+        sourceEmployeeId: 'e1',
+        targetEmployeeId: 'e2',
         permissionDetail: 'Read',
         riskLevel: 'low',
         approverRole: 'หัวหน้าสายงาน',
@@ -468,11 +462,7 @@ test('P1-2 (Audit #2): completed mandatory checklist items without verified evid
       a.caseId === 'case-01' ? { ...a, status: 'approved' } : a
     ),
     entitlements: INITIAL_WORKSPACE_STATE.entitlements.filter(
-      (e) =>
-        !(
-          e.employeeId === 'emp-01' &&
-          (e.riskFlag === 'residual' || e.riskFlag === 'excess' || e.privilegeLevel === 'admin')
-        )
+      (e) => e.employeeId !== 'emp-01'
     ),
     assets: INITIAL_WORKSPACE_STATE.assets.map((a) =>
       a.currentOwnerId === 'emp-01' ? { ...a, currentOwnerId: 'emp-02', status: 'transferred' } : a
@@ -498,3 +488,198 @@ test('P1-3 (Audit #2): internal transfer case blocks closing when excess/residua
   assert.ok(blockers.some((b) => b.code === 'residual_entitlements'));
 });
 
+test('P0-2 (Audit #3): offboarding blocks closing even when only a standard Read Only entitlement remains', () => {
+  const onlyStandardLeft: WorkspaceState = {
+    ...INITIAL_WORKSPACE_STATE,
+    checklists: INITIAL_WORKSPACE_STATE.checklists.map((c) =>
+      c.caseId === 'case-01' ? { ...c, completed: true, evidenceStatus: 'verified' } : c
+    ),
+    approvals: INITIAL_WORKSPACE_STATE.approvals.map((a) =>
+      a.caseId === 'case-01' ? { ...a, status: 'approved' } : a
+    ),
+    entitlements: [
+      {
+        id: 'ent-std-left',
+        employeeId: 'emp-01',
+        system: 'SharePoint',
+        resourceName: 'Company Intranet',
+        permissionRole: 'Read Only',
+        privilegeLevel: 'standard',
+        riskFlag: 'normal',
+        businessContext: 'สิทธิ์อ่านทั่วไปที่ยังไม่ได้ปิด',
+        lastUsed: '2026-12-20',
+        systemOwner: 'นพดล รัตนชัย',
+        transferable: false,
+      },
+    ],
+    assets: INITIAL_WORKSPACE_STATE.assets.map((a) =>
+      a.currentOwnerId === 'emp-01' ? { ...a, currentOwnerId: 'emp-02', status: 'transferred' } : a
+    ),
+  };
+
+  const blockers = getCaseCompletionBlockers(onlyStandardLeft, 'case-01');
+  assert.equal(blockers.length, 1);
+  assert.equal(blockers[0].code, 'active_entitlements');
+  assert.equal(blockers[0].count, 1);
+});
+
+test('P0-3 (Audit #3): system-scoped permission catalog flags unknown roles for manual review without overwriting', () => {
+  assert.equal(compareSystemRoles('SharePoint', 'Read Only', 'Edit'), 'lower');
+  assert.equal(compareSystemRoles('SharePoint', 'Owner', 'Read'), 'higher');
+  assert.equal(compareSystemRoles('ERP', 'Custom Billing Approver', 'Viewer'), 'unknown');
+
+  const source: AccessEntitlement[] = [
+    {
+      id: 'src-custom',
+      employeeId: 'emp-01',
+      system: 'ERP',
+      resourceName: 'SAP Finance',
+      permissionRole: 'Custom Role Alpha',
+      privilegeLevel: 'standard',
+      riskFlag: 'normal',
+      businessContext: '',
+      lastUsed: '2026-12-20',
+      systemOwner: 'นพดล รัตนชัย',
+      transferable: true,
+    },
+  ];
+  const target: AccessEntitlement[] = [
+    {
+      id: 'tgt-custom',
+      employeeId: 'emp-02',
+      system: 'ERP',
+      resourceName: 'SAP Finance',
+      permissionRole: 'Custom Role Beta',
+      privilegeLevel: 'standard',
+      riskFlag: 'normal',
+      businessContext: '',
+      lastUsed: '2026-12-20',
+      systemOwner: 'นพดล รัตนชัย',
+      transferable: true,
+    },
+  ];
+
+  const diff = comparePermissions(source, target);
+  assert.equal(diff[0].category, 'review_required');
+  assert.ok(diff[0].recommendation.includes('ไม่สามารถเทียบสิทธิ์'));
+
+  const unknownAttempt: WorkspaceState = {
+    ...INITIAL_WORKSPACE_STATE,
+    entitlements: [...source, ...target],
+    approvals: [
+      {
+        id: 'apr-unknown-role',
+        requestCode: 'APR-UNK',
+        caseId: 'case-01',
+        actionType: 'transfer_access',
+        system: 'ERP',
+        itemName: 'SAP Finance',
+        fromEmployeeName: 'กนกวรรณ ศรีสุข',
+        toEmployeeName: 'ธนกฤต วัฒนา',
+        sourceEmployeeId: 'emp-01',
+        targetEmployeeId: 'emp-02',
+        permissionDetail: 'Custom Role Alpha',
+        riskLevel: 'low',
+        approverRole: 'หัวหน้าสายงาน',
+        justification: 'ทดสอบกันเขียนทับสิทธิ์ไม่รู้จัก',
+        status: 'pending',
+        requestedAt: '2026-12-25 18:50:00',
+        entitlementId: 'src-custom',
+        requestedRole: 'Custom Role Alpha',
+      },
+    ],
+  };
+
+  const after = applyApprovalDecision(
+    unknownAttempt,
+    'apr-unknown-role',
+    'approved',
+    'นพดล รัตนชัย',
+    'อนุมัติ',
+    '2026-12-25 18:51:00'
+  );
+  const unchangedTarget = after.entitlements.find((e) => e.id === 'tgt-custom');
+  assert.equal(unchangedTarget?.permissionRole, 'Custom Role Beta');
+  assert.ok(unchangedTarget?.remediationNote?.includes('ต้องตรวจสอบด้วยตนเอง'));
+});
+
+test('P1-1 (Audit #3): targetEmployeeId disambiguates employees who share the exact same display name', () => {
+  const dupState: WorkspaceState = {
+    ...INITIAL_WORKSPACE_STATE,
+    employees: [
+      ...INITIAL_WORKSPACE_STATE.employees,
+      {
+        id: 'emp-dup-target',
+        employeeCode: 'EMP-9999',
+        name: 'ธนกฤต วัฒนา', // Same display name as emp-02!
+        nameEn: 'Thanakrit Duplicate',
+        email: 'thanakrit.dup@company.co.th',
+        department: 'จัดซื้อ',
+        role: 'Procurement Officer',
+        managerName: 'นพดล รัตนชัย',
+        status: 'active',
+        initials: 'ธว',
+        location: 'กรุงเทพฯ',
+        lastActive: '2026-12-25 10:00',
+      },
+    ],
+    approvals: [
+      {
+        id: 'apr-dup-id',
+        requestCode: 'APR-DUP',
+        caseId: 'case-01',
+        actionType: 'transfer_owner',
+        system: 'OneDrive',
+        itemName: 'Test Asset',
+        fromEmployeeName: 'กนกวรรณ ศรีสุข',
+        toEmployeeName: 'ธนกฤต วัฒนา',
+        sourceEmployeeId: 'emp-01',
+        targetEmployeeId: 'emp-dup-target',
+        permissionDetail: 'โอนเจ้าของ',
+        riskLevel: 'low',
+        approverRole: 'หัวหน้าสายงาน',
+        justification: 'ทดสอบจับคู่ด้วยรหัสพนักงาน',
+        status: 'pending',
+        requestedAt: '2026-12-25 18:55:00',
+        assetId: 'ast-01',
+      },
+    ],
+  };
+
+  const after = applyApprovalDecision(
+    dupState,
+    'apr-dup-id',
+    'approved',
+    'นพดล รัตนชัย',
+    'อนุมัติ',
+    '2026-12-25 18:56:00'
+  );
+  const asset = after.assets.find((a) => a.id === 'ast-01');
+  assert.equal(asset?.currentOwnerId, 'emp-dup-target');
+});
+
+test('P1-2 (Audit #3): applyApprovalDecision enforces mandatory fail-closed guardrails', () => {
+  const unchanged = applyApprovalDecision(
+    INITIAL_WORKSPACE_STATE,
+    'apr-01',
+    'approved',
+    'บุคคลภายนอกไม่ทราบสิทธิ์',
+    'พยายามอนุมัติผ่าน wrapper',
+    '2026-12-25 18:58:00'
+  );
+  assert.equal(unchanged.approvals.find((a) => a.id === 'apr-01')?.status, 'pending');
+});
+
+test('P1-4 (Audit #3): neutralizeCsvCell blocks leading whitespace before formula characters', () => {
+  assert.equal(neutralizeCsvCell('   =HYPERLINK("https://evil")'), `"'   =HYPERLINK(""https://evil"")"`);
+  assert.equal(neutralizeCsvCell('\t+1+1'), `"'\t+1+1"`);
+  assert.equal(neutralizeCsvCell('  -100'), `"'  -100"`);
+  assert.equal(neutralizeCsvCell(' @SUM(A1:A2)'), `"' @SUM(A1:A2)"`);
+});
+
+test('P1-3 (Audit #3): buildRuleBasedSummary produces honest deterministic non-AI summary', () => {
+  const summary = buildRuleBasedSummary(INITIAL_WORKSPACE_STATE, ALL_SYSTEMS);
+  assert.ok(summary.includes('ไม่ใช่คำตอบจาก AI'));
+  assert.ok(summary.includes('TR-2026-041'));
+  assert.ok(summary.includes('SG-Legacy-Payroll-Admin'));
+});

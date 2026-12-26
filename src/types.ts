@@ -128,6 +128,8 @@ export interface ApprovalRequest {
   decisionNote?: string;
   entitlementId?: string;
   assetId?: string;
+  sourceEmployeeId?: string;
+  targetEmployeeId?: string | null;
   requestedRole?: string;
   approvalSteps?: ApprovalStep[];
   currentStepIndex?: number;

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Send, Loader2, Sparkles, AlertTriangle } from 'lucide-react';
+import { Send, Loader2, Sparkles, AlertTriangle, ClipboardList, Info } from 'lucide-react';
 import type { ChatMessage, WorkspaceState } from '../types';
-import { formatCurrentTimestamp } from '../utils/accessLogic';
+import { ALL_SYSTEMS } from '../data/seedData';
+import { buildRuleBasedSummary, formatCurrentTimestamp } from '../utils/accessLogic';
+import { isStaticHostWithoutBackend, postJsonApi } from '../utils/apiClient';
 
 interface AssistantViewProps {
   state: WorkspaceState;
@@ -28,6 +30,24 @@ export function AssistantView({
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const isStaticDemo = isStaticHostWithoutBackend();
+
+  const handleRuleBasedSummary = () => {
+    const ts = formatCurrentTimestamp();
+    onAppendMessage({
+      id: `msg-u-rule-${Date.now()}`,
+      role: 'user',
+      content: 'สรุปสถานะและเงื่อนไขบล็อกปัจจุบันด้วยกฎในเครื่อง',
+      timestamp: ts,
+    });
+    onAppendMessage({
+      id: `msg-a-rule-${Date.now() + 1}`,
+      role: 'assistant',
+      content: buildRuleBasedSummary(state, ALL_SYSTEMS),
+      timestamp: ts,
+      model: 'rule-based-local',
+    });
+  };
 
   const sendQuestion = async (rawQuestion: string) => {
     const question = rawQuestion.trim();
@@ -78,32 +98,26 @@ export function AssistantView({
           })),
       };
 
-      const res = await fetch('/api/ai/assistant', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question, context: contextSnapshot }),
-      });
-
-      const data = (await res.json()) as {
+      const result = await postJsonApi<{
         answer?: string;
         model?: string;
         error?: string;
-      };
+      }>('/api/ai/assistant', { question, context: contextSnapshot });
 
-      if (!res.ok || !data.answer) {
+      if (!result.ok || !result.data?.answer) {
         onAppendMessage({
           id: `msg-e-${Date.now()}`,
           role: 'error',
-          content: data.error ?? 'ไม่สามารถเรียกใช้ผู้ช่วย AI ได้ในขณะนี้',
+          content: result.error ?? 'ไม่สามารถเรียกใช้ผู้ช่วย AI ได้ในขณะนี้',
           timestamp: formatCurrentTimestamp(),
         });
       } else {
         onAppendMessage({
           id: `msg-a-${Date.now()}`,
           role: 'assistant',
-          content: data.answer,
+          content: result.data.answer,
           timestamp: formatCurrentTimestamp(),
-          model: data.model,
+          model: result.data.model,
         });
       }
     } catch {
@@ -144,7 +158,30 @@ export function AssistantView({
         </p>
       </div>
 
+      {isStaticDemo && (
+        <div
+          role="note"
+          className="rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-4 py-2.5 text-xs text-[#FDE68A] flex items-start gap-2"
+        >
+          <Info className="w-4 h-4 text-[#FBBF24] shrink-0 mt-0.5" />
+          <span>
+            กำลังรันบน GitHub Pages (Static Hosting) ซึ่งไม่มี Backend สำหรับเรียก Gemini AI — สามารถกดปุ่ม{' '}
+            <strong className="text-[#FEF3C7]">“สรุปด้วยกฎในเครื่อง (ไม่ใช่ AI)”</strong> เพื่อดูสรุปจริงจากข้อมูลปัจจุบัน หรือกำหนด{' '}
+            <code className="font-mono text-[#FEF3C7]">VITE_API_BASE_URL</code> เพื่อเชื่อมต่อ Backend
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={loading}
+          onClick={handleRuleBasedSummary}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#10B981]/40 bg-[#10B981]/12 text-xs font-medium text-[#6EE7B7] hover:bg-[#10B981]/20 disabled:opacity-50 transition-colors cursor-pointer text-left"
+        >
+          <ClipboardList className="w-3.5 h-3.5" />
+          สรุปด้วยกฎในเครื่อง (ไม่ใช่ AI)
+        </button>
         {QUICK_PROMPTS.map((q) => (
           <button
             key={q}
@@ -193,8 +230,14 @@ export function AssistantView({
                   <span>{msg.content}</span>
                 </div>
                 <span className="text-[11px] font-mono tabular-nums text-[#64748B] mt-1 px-1">
-                  {msg.role === 'user' ? 'คุณ' : msg.role === 'error' ? 'ระบบ' : 'AccessFlow AI'} ·{' '}
-                  {msg.timestamp}
+                  {msg.role === 'user'
+                    ? 'คุณ'
+                    : msg.role === 'error'
+                    ? 'ระบบ'
+                    : msg.model === 'rule-based-local'
+                    ? 'Rule-Based Engine (ไม่ใช่ AI)'
+                    : 'AccessFlow AI'}{' '}
+                  · {msg.timestamp}
                 </span>
               </div>
             ))

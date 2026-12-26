@@ -37,7 +37,7 @@ import { AssistantView } from './components/AssistantView';
 import { AuditView } from './components/AuditView';
 import { CreateTransferModal } from './components/CreateTransferModal';
 
-const STORAGE_KEY = 'accessflow_ai_workspace_v3';
+const STORAGE_KEY = 'accessflow_ai_workspace_v4';
 
 interface ToastState {
   message: string;
@@ -148,6 +148,8 @@ export default function App() {
       itemName: ent.resourceName,
       fromEmployeeName: emp?.name ?? '-',
       toEmployeeName: 'ไม่โอนต่อ (เพิกถอน)',
+      sourceEmployeeId: emp?.id ?? ent.employeeId,
+      targetEmployeeId: null,
       permissionDetail: `นำออกสิทธิ์ ${ent.permissionRole}`,
       riskLevel,
       approverRole: 'IT Security',
@@ -219,6 +221,8 @@ export default function App() {
       itemName: asset.name,
       fromEmployeeName: oldOwner?.name ?? asset.previousOwnerName ?? 'ไม่มีเจ้าของ',
       toEmployeeName: newOwner.name,
+      sourceEmployeeId: asset.currentOwnerId ?? undefined,
+      targetEmployeeId: newOwner.id,
       permissionDetail: `โอนความเป็นเจ้าของ ${asset.assetType}`,
       riskLevel,
       approverRole: steps[0].role,
@@ -371,6 +375,8 @@ export default function App() {
         itemName: row.entitlement.resourceName,
         fromEmployeeName: sourceEmp.name,
         toEmployeeName: isRevoke ? 'ไม่โอนต่อ (เพิกถอน)' : targetEmp.name,
+        sourceEmployeeId: sourceEmp.id,
+        targetEmployeeId: isRevoke ? null : targetEmp.id,
         permissionDetail: isRevoke
           ? `เพิกถอนสิทธิ์ ${row.entitlement.permissionRole}`
           : row.targetCurrentRole
@@ -456,8 +462,7 @@ export default function App() {
       decision,
       approverName,
       note,
-      ts,
-      { enforceGuardrails: true }
+      ts
     );
 
     if (!outcome.changed) {
@@ -498,8 +503,7 @@ export default function App() {
         'approved',
         approverName,
         'อนุมัติชุดคำขอความเสี่ยงต่ำตามเกณฑ์มาตรฐาน',
-        ts,
-        { enforceGuardrails: true }
+        ts
       );
       if (res.changed) {
         next = res.state;
