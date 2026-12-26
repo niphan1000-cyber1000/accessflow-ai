@@ -105,7 +105,7 @@ npm run dev
 | --- | --- |
 | `npm run dev` | รันเซิร์ฟเวอร์ Express พร้อม Vite dev middleware ที่พอร์ต `3000` |
 | `npm run build` | Build ฝั่ง Frontend เป็นไฟล์ static ในโฟลเดอร์ `dist/` |
-| `npm run start` | รันเซิร์ฟเวอร์ด้วย `tsx server.ts` |
+| `npm run start` | รันเซิร์ฟเวอร์โหมด production (ต้อง `npm run build` ก่อน) |
 | `npm run preview` | ดูตัวอย่างไฟล์ static หลัง build |
 | `npm run lint` | ตรวจสอบชนิดข้อมูลด้วย `tsc --noEmit` |
 | `npx tsx --test src/utils/accessLogic.test.ts` | รันชุดทดสอบ Unit Tests |
