@@ -16,6 +16,7 @@ import type { ApprovalRequest, ApprovalStatus, EnterpriseSystem, WorkspaceState 
 import {
   buildAuditCsv,
   canApproverDecide,
+  DEMO_APPROVER_ROLES,
   getActiveApprovalRole,
   getDemoApproverRoles,
 } from '../utils/accessLogic';
@@ -29,6 +30,12 @@ interface ApprovalsViewProps {
     decision: 'approved' | 'rejected',
     approverName: string,
     note: string
+  ) => void;
+  onBulkDecide: (
+    approvalIds: string[],
+    decision: 'approved' | 'rejected',
+    approverName: string,
+    notes: Record<string, string>
   ) => void;
   onBulkApproveLowRisk: (approverName: string) => void;
 }
@@ -49,6 +56,7 @@ const APPROVER_BADGE: Record<string, { initials: string; tone: 'indigo' | 'rose'
 export function ApprovalsView({
   state,
   onDecide,
+  onBulkDecide,
   onBulkApproveLowRisk,
 }: ApprovalsViewProps) {
   const [viewMode, setViewMode] = useState<'granular' | 'aggregated'>('granular');
@@ -120,9 +128,7 @@ export function ApprovalsView({
   };
 
   const handleBulkDecision = (decision: 'approved' | 'rejected') => {
-    for (const id of selectedIds) {
-      onDecide(id, decision, activeApprover, notes[id] ?? '');
-    }
+    onBulkDecide(selectedIds, decision, activeApprover, notes);
     setSelectedIds([]);
   };
 
@@ -249,9 +255,11 @@ export function ApprovalsView({
                   onChange={(e) => setActiveApprover(e.target.value)}
                   className="h-7 px-2 rounded border border-[#2F364E] bg-[#171B28] text-xs text-[#E2E8F0]"
                 >
-                  <option value="เอกชัย บุญมี">เอกชัย บุญมี ({getDemoApproverRoles('เอกชัย บุญมี').join(', ')})</option>
-                  <option value="นพดล รัตนชัย">นพดล รัตนชัย ({getDemoApproverRoles('นพดล รัตนชัย').join(', ')})</option>
-                  <option value="พิมพ์ลภัส ทรงธรรม">พิมพ์ลภัส ทรงธรรม ({getDemoApproverRoles('พิมพ์ลภัส ทรงธรรม').join(', ')})</option>
+                  {Object.keys(DEMO_APPROVER_ROLES).map((name) => (
+                    <option key={name} value={name}>
+                      {name} ({getDemoApproverRoles(name).join(', ')})
+                    </option>
+                  ))}
                 </select>
               </div>
               {pendingLowRiskCount > 0 && (

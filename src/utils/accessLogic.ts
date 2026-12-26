@@ -75,6 +75,8 @@ export const DEMO_APPROVER_ROLES: Record<string, ApproverRole[]> = {
   'เอกชัย บุญมี': ['IT Security', 'เจ้าของระบบ'],
   'นพดล รัตนชัย': ['หัวหน้าสายงาน', 'เจ้าของระบบ'],
   'พิมพ์ลภัส ทรงธรรม': ['หัวหน้าสายงาน'],
+  // Second IT Security approver so a 3-step chain can always use 3 different people.
+  'สุดารัตน์ แก้วมณี': ['IT Security'],
 };
 
 /**
@@ -173,6 +175,12 @@ export function canApproverDecide(
       reason: 'ไม่อนุญาตให้ผู้ยื่นคำขออนุมัติคำขอของตนเอง (Segregation of Duties)',
     };
   }
+  if (request.toEmployeeName === approverName) {
+    return {
+      allowed: false,
+      reason: 'ไม่อนุญาตให้ผู้รับสิทธิ์อนุมัติคำขอให้ตนเอง (Segregation of Duties)',
+    };
+  }
   const activeRole = getActiveApprovalRole(request);
   const roles = getDemoApproverRoles(approverName);
   // Fail-closed: unknown approver or empty role set is ALWAYS denied.
@@ -186,6 +194,12 @@ export function canApproverDecide(
     return {
       allowed: false,
       reason: `ขั้นตอนนี้ต้องพิจารณาโดย "${activeRole}" เท่านั้น`,
+    };
+  }
+  if (request.approvalSteps?.some((step) => step.decidedBy === approverName)) {
+    return {
+      allowed: false,
+      reason: 'ผู้อนุมัติคนเดียวกันพิจารณาได้เพียงขั้นเดียว (Segregation of Duties)',
     };
   }
   return { allowed: true };
@@ -645,6 +659,18 @@ export function filterEmployees(
   });
 }
 
+function releasePendingAsset(assets: OwnershipAsset[], assetId: string): OwnershipAsset[] {
+  return assets.map((asset): OwnershipAsset =>
+    asset.id === assetId && asset.status === 'transfer_pending'
+      ? {
+          ...asset,
+          status: asset.currentOwnerId ? 'active' : 'orphaned',
+          proposedOwnerId: undefined,
+        }
+      : asset
+  );
+}
+
 function executeApprovedAccessChange(
   state: WorkspaceState,
   target: ApprovalRequest,
@@ -666,12 +692,11 @@ function executeApprovedAccessChange(
   ) {
     const sourceEnt = state.entitlements.find((e) => e.id === target.entitlementId);
 
-    // 1. Mark source entitlement as reviewed/transferred
+    // 1. Annotate the source. Keep its riskFlag: the source still holds this access until revoked.
     updatedEntitlements = state.entitlements.map((e) =>
       e.id === target.entitlementId
         ? {
             ...e,
-            riskFlag: 'normal',
             remediationNote: targetEmp
               ? `ดำเนินการโอนสิทธิ์ตามคำขอ ${target.requestCode} ให้ ${targetEmp.name} (${targetEmp.id}) แล้ว`
               : `ไม่พบ targetEmployeeId สำหรับคำขอ ${target.requestCode} — ยังไม่ได้เพิ่มสิทธิ์ให้ผู้รับช่วงต่อ`,
@@ -912,7 +937,13 @@ export function evaluateApprovalDecision(
   const applied =
     decision === 'approved'
       ? executeApprovedAccessChange(state, target, timestamp)
-      : { entitlements: state.entitlements, assets: state.assets };
+      : {
+          entitlements: state.entitlements,
+          assets:
+            target.actionType === 'transfer_owner' && target.assetId
+              ? releasePendingAsset(state.assets, target.assetId)
+              : state.assets,
+        };
 
   const newAudit: AuditLogEntry = {
     id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -948,6 +979,36 @@ export function evaluateApprovalDecision(
     changed: true,
     stepped: false,
   };
+}
+
+/**
+ * Applies one decision to several requests, feeding each result into the next.
+ */
+export function evaluateBulkDecision(
+  state: WorkspaceState,
+  approvalIds: string[],
+  decision: 'approved' | 'rejected',
+  decidedBy: string,
+  notes: Record<string, string>,
+  timestamp: string
+): { state: WorkspaceState; decided: number; skipped: number } {
+  let next = state;
+  let decided = 0;
+  for (const id of approvalIds) {
+    const result = evaluateApprovalDecision(
+      next,
+      id,
+      decision,
+      decidedBy,
+      notes[id] ?? '',
+      timestamp
+    );
+    if (result.changed) {
+      next = result.state;
+      decided += 1;
+    }
+  }
+  return { state: next, decided, skipped: approvalIds.length - decided };
 }
 
 /**

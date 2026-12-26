@@ -21,6 +21,7 @@ import {
   buildApprovalSteps,
   comparePermissions,
   evaluateApprovalDecision,
+  evaluateBulkDecision,
   formatCurrentTimestamp,
   getCaseCompletionBlockers,
   hasDuplicatePendingApproval,
@@ -485,6 +486,30 @@ export default function App() {
     }
   };
 
+  const handleBulkDecide = (
+    approvalIds: string[],
+    decision: 'approved' | 'rejected',
+    approverName: string,
+    notes: Record<string, string>
+  ) => {
+    const result = evaluateBulkDecision(
+      state,
+      approvalIds,
+      decision,
+      approverName,
+      notes,
+      formatCurrentTimestamp()
+    );
+    if (result.decided > 0) setState(result.state);
+    const verb = decision === 'approved' ? 'อนุมัติ' : 'ปฏิเสธ';
+    showToast(
+      `${verb}สำเร็จ ${result.decided} รายการ${
+        result.skipped > 0 ? ` · ข้าม ${result.skipped} รายการที่ไม่มีสิทธิ์พิจารณา` : ''
+      }`,
+      result.decided > 0 ? 'success' : 'error'
+    );
+  };
+
   const handleBulkApproveLowRisk = (approverName: string) => {
     const ts = formatCurrentTimestamp();
     const targets = state.approvals.filter(
@@ -877,6 +902,7 @@ export default function App() {
             <ApprovalsView
               state={state}
               onDecide={handleDecideApproval}
+              onBulkDecide={handleBulkDecide}
               onBulkApproveLowRisk={handleBulkApproveLowRisk}
             />
           )}

@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -215,8 +215,9 @@ async function createApp() {
     }
   });
 
-  const isProd = process.env.NODE_ENV === 'production';
-  if (!isProd) {
+  // Fail-safe: the Vite dev server (which serves source files) runs only when asked for.
+  const isDev = process.argv.includes('--dev');
+  if (isDev) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -235,6 +236,13 @@ async function createApp() {
       }
     });
   }
+
+  app.use((error: { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
+    const status = error.status && error.status >= 400 && error.status < 500 ? error.status : 500;
+    res.status(status).json({
+      error: status === 500 ? 'เกิดข้อผิดพลาดภายในเซิร์ฟเวอร์' : 'คำขอไม่ถูกต้อง',
+    });
+  });
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`AccessFlow AI server listening on http://localhost:${PORT}`);

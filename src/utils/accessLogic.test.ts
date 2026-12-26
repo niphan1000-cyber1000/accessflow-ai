@@ -14,6 +14,7 @@ import {
   getCaseCompletionBlockers,
   hasDuplicatePendingApproval,
   neutralizeCsvCell,
+  evaluateBulkDecision,
 } from './accessLogic';
 import { ALL_SYSTEMS, INITIAL_WORKSPACE_STATE } from '../data/seedData';
 import type { AccessEntitlement, WorkspaceState } from '../types';
@@ -218,7 +219,7 @@ test('P0-1 + P1-2: multi-step transfer_access waits for final step then creates 
     step1.state,
     'apr-04',
     'approved',
-    'นพดล รัตนชัย',
+    'เอกชัย บุญมี',
     'เจ้าของระบบยืนยันวงเงิน',
     '2026-12-25 18:11:00'
   );
@@ -242,7 +243,7 @@ test('P0-1 + P1-2: multi-step transfer_access waits for final step then creates 
     step2.state,
     'apr-04',
     'approved',
-    'เอกชัย บุญมี',
+    'สุดารัตน์ แก้วมณี',
     'IT Security อนุมัติเรียบร้อย',
     '2026-12-25 18:13:00'
   );
@@ -682,4 +683,66 @@ test('P1-3 (Audit #3): buildRuleBasedSummary produces honest deterministic non-A
   assert.ok(summary.includes('ไม่ใช่คำตอบจาก AI'));
   assert.ok(summary.includes('TR-2026-041'));
   assert.ok(summary.includes('SG-Legacy-Payroll-Admin'));
+});
+
+const NOW = '2026-12-26 10:00:00';
+const seed = INITIAL_WORKSPACE_STATE;
+const statusOf = (s: WorkspaceState, id: string) => s.approvals.find((a) => a.id === id)?.status;
+
+test('bulk decision keeps every successful decision, not only the last one', () => {
+  for (const decision of ['approved', 'rejected'] as const) {
+    const result = evaluateBulkDecision(seed, ['apr-03', 'apr-05'], decision, 'เอกชัย บุญมี', {}, NOW);
+    assert.equal(result.decided, 2);
+    assert.equal(statusOf(result.state, 'apr-03'), decision);
+    assert.equal(statusOf(result.state, 'apr-05'), decision);
+  }
+});
+
+test('one person cannot decide two steps, and three people can finish a 3-step chain', () => {
+  const step = (s: WorkspaceState, who: string) =>
+    evaluateApprovalDecision(s, 'apr-04', 'approved', who, '', NOW);
+  const first = step(seed, 'นพดล รัตนชัย');
+  assert.equal(first.changed, true);
+  assert.equal(step(first.state, 'นพดล รัตนชัย').changed, false);
+  const second = step(first.state, 'เอกชัย บุญมี');
+  assert.equal(second.changed, true);
+  assert.equal(step(second.state, 'เอกชัย บุญมี').changed, false);
+  const third = step(second.state, 'สุดารัตน์ แก้วมณี');
+  assert.equal(statusOf(third.state, 'apr-04'), 'approved');
+});
+
+test('the recipient cannot approve their own access', () => {
+  const state: WorkspaceState = {
+    ...seed,
+    approvals: seed.approvals.map((a) =>
+      a.id === 'apr-01' ? { ...a, toEmployeeName: 'นพดล รัตนชัย' } : a
+    ),
+  };
+  const result = evaluateApprovalDecision(state, 'apr-01', 'approved', 'นพดล รัตนชัย', '', NOW);
+  assert.equal(result.changed, false);
+});
+
+test('approving a transfer keeps the excess flag on the source access', () => {
+  let state: WorkspaceState = seed;
+  for (const who of ['นพดล รัตนชัย', 'เอกชัย บุญมี', 'สุดารัตน์ แก้วมณี']) {
+    state = evaluateApprovalDecision(state, 'apr-04', 'approved', who, '', NOW).state;
+  }
+  assert.equal(state.entitlements.find((e) => e.id === 'ent-05')?.riskFlag, 'excess');
+});
+
+test('rejecting an ownership transfer releases the pending asset', () => {
+  for (const currentOwnerId of ['emp-01', null]) {
+    const state: WorkspaceState = {
+      ...seed,
+      assets: seed.assets.map((a) =>
+        a.id === 'ast-01'
+          ? { ...a, currentOwnerId, status: 'transfer_pending', proposedOwnerId: 'emp-02' }
+          : a
+      ),
+    };
+    const result = evaluateApprovalDecision(state, 'apr-02', 'rejected', 'นพดล รัตนชัย', '', NOW);
+    const asset = result.state.assets.find((a) => a.id === 'ast-01');
+    assert.equal(asset?.status, currentOwnerId ? 'active' : 'orphaned');
+    assert.equal(asset?.proposedOwnerId, undefined);
+  }
 });
