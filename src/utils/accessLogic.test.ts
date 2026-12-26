@@ -15,6 +15,7 @@ import {
   hasDuplicatePendingApproval,
   neutralizeCsvCell,
   evaluateBulkDecision,
+  toggleChecklistItem,
 } from './accessLogic';
 import { ALL_SYSTEMS, INITIAL_WORKSPACE_STATE } from '../data/seedData';
 import type { AccessEntitlement, WorkspaceState } from '../types';
@@ -744,5 +745,31 @@ test('rejecting an ownership transfer releases the pending asset', () => {
     const asset = result.state.assets.find((a) => a.id === 'ast-01');
     assert.equal(asset?.status, currentOwnerId ? 'active' : 'orphaned');
     assert.equal(asset?.proposedOwnerId, undefined);
+  }
+});
+
+test('ticking and unticking a checklist item are both written to the audit log', () => {
+  const item = seed.checklists.find((i) => !i.completed)!;
+  const on = toggleChecklistItem(seed, item.id, 'tester', NOW);
+  const off = toggleChecklistItem(on.state, item.id, 'tester', NOW);
+  assert.equal(on.state.checklists.find((i) => i.id === item.id)?.completed, true);
+  assert.equal(off.state.checklists.find((i) => i.id === item.id)?.completed, false);
+  assert.equal(off.state.auditLogs.length, seed.auditLogs.length + 2);
+});
+
+test('checklist items of a completed case cannot be changed', () => {
+  const item = seed.checklists[0];
+  const closed: WorkspaceState = {
+    ...seed,
+    cases: seed.cases.map((c) => (c.id === item.caseId ? { ...c, status: 'completed' } : c)),
+  };
+  const result = toggleChecklistItem(closed, item.id, 'tester', NOW);
+  assert.equal(result.changed, false);
+  assert.equal(result.state, closed);
+});
+
+test('every seed asset waiting for transfer has a pending request', () => {
+  for (const asset of seed.assets.filter((a) => a.status === 'transfer_pending')) {
+    assert.ok(seed.approvals.some((a) => a.assetId === asset.id && a.status === 'pending'), asset.id);
   }
 });

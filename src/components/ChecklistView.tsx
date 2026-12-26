@@ -279,7 +279,8 @@ export function ChecklistView({
                       <button
                         type="button"
                         onClick={() => onToggleItem(item.id)}
-                        className="w-full text-left flex items-start gap-3 cursor-pointer group"
+                        disabled={currentCase.status === 'completed'}
+                        className="w-full text-left flex items-start gap-3 cursor-pointer disabled:cursor-default group"
                       >
                         {item.completed ? (
                           <CheckCircle2 className="w-5 h-5 text-[#34D399] shrink-0 mt-0.5" />
@@ -324,7 +325,7 @@ export function ChecklistView({
                         </div>
                       )}
 
-                      {item.mandatory && item.completed && !verified && (
+                      {currentCase.status !== 'completed' && item.mandatory && item.completed && !verified && (
                         <div className="ml-8 flex flex-col sm:flex-row gap-2">
                           <input
                             type="text"

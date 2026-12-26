@@ -25,6 +25,8 @@ import {
   formatCurrentTimestamp,
   getCaseCompletionBlockers,
   hasDuplicatePendingApproval,
+  isChecklistLocked,
+  toggleChecklistItem,
 } from './utils/accessLogic';
 import { NAV_ITEMS, Sidebar } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
@@ -555,22 +557,17 @@ export default function App() {
   };
 
   const handleToggleChecklistItem = (itemId: string) => {
-    const ts = formatCurrentTimestamp();
-    setState((prev) => ({
-      ...prev,
-      checklists: prev.checklists.map((item) =>
-        item.id === itemId
-          ? {
-              ...item,
-              completed: !item.completed,
-              completedAt: !item.completed ? ts : undefined,
-              evidenceStatus: !item.completed ? item.evidenceStatus ?? 'pending' : undefined,
-              verifiedAt: !item.completed ? item.verifiedAt : undefined,
-              verifiedBy: !item.completed ? item.verifiedBy : undefined,
-            }
-          : item
-      ),
-    }));
+    const result = toggleChecklistItem(
+      state,
+      itemId,
+      'ผู้ใช้โหมดสาธิต',
+      formatCurrentTimestamp()
+    );
+    if (!result.changed) {
+      showToast(result.error ?? 'ไม่สามารถแก้ไขเช็กลิสต์ได้', 'error');
+      return;
+    }
+    setState(result.state);
   };
 
   const handleVerifyChecklistEvidence = (
@@ -586,6 +583,10 @@ export default function App() {
     const ts = formatCurrentTimestamp();
     const targetItem = state.checklists.find((i) => i.id === itemId);
     if (!targetItem) return;
+    if (isChecklistLocked(state, itemId)) {
+      showToast('เคสปิดแล้ว ไม่สามารถแก้ไขเช็กลิสต์ได้', 'error');
+      return;
+    }
 
     setState((prev) => ({
       ...prev,
