@@ -9,7 +9,11 @@ import {
   Loader2,
 } from 'lucide-react';
 import type { AiAnalysisResult, WorkspaceState } from '../types';
-import { comparePermissions, type PermissionDiffCategory } from '../utils/accessLogic';
+import {
+  comparePermissions,
+  computeContinuityImpacts,
+  type PermissionDiffCategory,
+} from '../utils/accessLogic';
 import { Avatar } from './Avatar';
 import { SystemIcon } from './SystemIcon';
 
@@ -61,6 +65,19 @@ export function MappingView({
   const rows = useMemo(
     () => comparePermissions(sourceEnts, targetEnts),
     [sourceEnts, targetEnts]
+  );
+
+  const linkedCase = useMemo(
+    () =>
+      state.cases.find(
+        (c) => c.sourceEmployeeId === sourceEmp?.id && c.status !== 'completed'
+      ),
+    [state.cases, sourceEmp?.id]
+  );
+
+  const continuityImpacts = useMemo(
+    () => (sourceEmp ? computeContinuityImpacts(state, sourceEmp.id) : []),
+    [state, sourceEmp]
   );
 
   const counts = {
@@ -253,6 +270,30 @@ export function MappingView({
             {counts.revoke}
           </div>
         </div>
+      </div>
+
+      {/* Linked Case & Business Continuity Summary */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-[#141824] border border-[#23283A] rounded-xl px-4 py-3 text-xs">
+        <div className="text-[#CBD5E1]">
+          <span className="text-[#94A3B8]">เคสที่จะผูกคำขออนุมัติ: </span>
+          {linkedCase ? (
+            <span className="font-mono font-semibold text-[#A5B4FC]">
+              {linkedCase.caseCode} ({linkedCase.caseType === 'offboarding' ? 'Offboarding' : 'Internal Transfer'})
+            </span>
+          ) : (
+            <span className="text-[#FBBF24]">
+              ยังไม่มีเคสเปิดอยู่ — ระบบจะสร้างเคสใหม่ผูกกับพนักงานคู่นี้อัตโนมัติเมื่อส่งแผน
+            </span>
+          )}
+        </div>
+        {continuityImpacts.length > 0 && (
+          <div className="flex items-center gap-2 text-[#FBBF24] shrink-0">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              พบผลกระทบหากปิดบัญชีทันที <strong className="font-mono tabular-nums">{continuityImpacts.length}</strong> จุด ({continuityImpacts[0].title})
+            </span>
+          </div>
+        )}
       </div>
 
       {planSubmitted && (

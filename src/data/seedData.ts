@@ -1,5 +1,9 @@
 import type { WorkspaceState, EnterpriseSystem } from '../types';
 
+const BASE_URL =
+  (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || '/';
+const avatarUrl = (file: string) => `${BASE_URL}src/assets/images/${file}`;
+
 export const ALL_SYSTEMS: EnterpriseSystem[] = [
   'SharePoint',
   'OneDrive',
@@ -24,7 +28,7 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       managerName: 'นพดล รัตนชัย',
       status: 'offboarding',
       effectiveDate: '2026-12-31',
-      avatarUrl: '/src/assets/images/avatar_finance_lead_1798248243084.jpg',
+      avatarUrl: avatarUrl('avatar_finance_lead_1798248243084.jpg'),
       initials: 'กศ',
       location: 'กรุงเทพฯ (สำนักงานใหญ่)',
       lastActive: '2026-12-25 16:40',
@@ -40,7 +44,7 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       managerName: 'นพดล รัตนชัย',
       status: 'onboarding',
       effectiveDate: '2026-12-20',
-      avatarUrl: '/src/assets/images/avatar_finance_successor_1798248242671.jpg',
+      avatarUrl: avatarUrl('avatar_finance_successor_1798248242671.jpg'),
       initials: 'ธว',
       location: 'กรุงเทพฯ (สำนักงานใหญ่)',
       lastActive: '2026-12-25 17:05',
@@ -56,7 +60,7 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       managerName: 'เอกชัย บุญมี',
       status: 'transferring',
       effectiveDate: '2027-01-05',
-      avatarUrl: '/src/assets/images/avatar_tech_lead_1798248244377.jpg',
+      avatarUrl: avatarUrl('avatar_tech_lead_1798248244377.jpg'),
       initials: 'ศช',
       location: 'กรุงเทพฯ (Hybrid)',
       lastActive: '2026-12-25 17:12',
@@ -71,7 +75,7 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       role: 'IT Security Director',
       managerName: 'ประเสริฐ พงศ์พัฒน์',
       status: 'active',
-      avatarUrl: '/src/assets/images/avatar_it_manager_1798248245643.jpg',
+      avatarUrl: avatarUrl('avatar_it_manager_1798248245643.jpg'),
       initials: 'อบ',
       location: 'กรุงเทพฯ (สำนักงานใหญ่)',
       lastActive: '2026-12-25 17:20',
@@ -550,6 +554,7 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       justification: 'เพื่อให้ผู้รับช่วงต่อแก้ไขเอกสารปิดงบประจำเดือนธันวาคมได้ทันที',
       status: 'pending',
       requestedAt: '2026-12-24 10:15',
+      requestedBy: 'พิมพ์ลภัส ทรงธรรม',
       entitlementId: 'ent-01',
     },
     {
@@ -567,7 +572,13 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       justification: 'ป้องกันไฟล์สำคัญสูญหายเมื่อปิดบัญชีพนักงานเดิมวันที่ 31 ธ.ค.',
       status: 'pending',
       requestedAt: '2026-12-24 10:18',
+      requestedBy: 'พิมพ์ลภัส ทรงธรรม',
       assetId: 'ast-01',
+      approvalSteps: [
+        { role: 'หัวหน้าสายงาน', status: 'pending' },
+        { role: 'เจ้าของระบบ', status: 'pending' },
+      ],
+      currentStepIndex: 0,
     },
     {
       id: 'apr-03',
@@ -584,6 +595,7 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       justification: 'กลุ่มสิทธิ์เดิมไม่มีการใช้งานตั้งแต่ พ.ย. 2025 และไม่เกี่ยวข้องกับตำแหน่งใหม่',
       status: 'pending',
       requestedAt: '2026-12-24 10:25',
+      requestedBy: 'พิมพ์ลภัส ทรงธรรม',
       entitlementId: 'ent-07',
     },
     {
@@ -597,11 +609,18 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       toEmployeeName: 'ธนกฤต วัฒนา',
       permissionDetail: 'ขออนุมัติวงเงินชั่วคราว 90 วัน',
       riskLevel: 'high',
-      approverRole: 'เจ้าของระบบ',
+      approverRole: 'หัวหน้าสายงาน',
       justification: 'ผู้รับช่วงต่อต้องอนุมัติใบแจ้งหนี้คู่ค้าแทนหลังผ่านการอบรม Segregation of Duties',
       status: 'pending',
       requestedAt: '2026-12-24 11:02',
+      requestedBy: 'พิมพ์ลภัส ทรงธรรม',
       entitlementId: 'ent-05',
+      approvalSteps: [
+        { role: 'หัวหน้าสายงาน', status: 'pending' },
+        { role: 'เจ้าของระบบ', status: 'pending' },
+        { role: 'IT Security', status: 'pending' },
+      ],
+      currentStepIndex: 0,
     },
     {
       id: 'apr-05',
@@ -618,6 +637,7 @@ export const INITIAL_WORKSPACE_STATE: WorkspaceState = {
       justification: 'ตรวจพบโดย Access Discovery หลังปิดบัญชีไปแล้ว 15 วัน',
       status: 'pending',
       requestedAt: '2026-12-25 08:40',
+      requestedBy: 'AccessFlow Discovery',
       entitlementId: 'ent-17',
     },
     {

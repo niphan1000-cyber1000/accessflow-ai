@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
-import type { Employee } from '../types';
+import type { Employee, TransferCase } from '../types';
 
 interface CreateTransferModalProps {
   open: boolean;
   onClose: () => void;
   employees: Employee[];
+  activeCases?: TransferCase[];
   initialSourceId?: string;
   onCreate: (payload: {
     caseType: 'offboarding' | 'internal_transfer';
@@ -20,6 +21,7 @@ export function CreateTransferModal({
   open,
   onClose,
   employees,
+  activeCases = [],
   initialSourceId,
   onCreate,
 }: CreateTransferModalProps) {
@@ -62,6 +64,11 @@ export function CreateTransferModal({
     }
     if (!effectiveDate) {
       setError('กรุณาระบุวันที่มีผล');
+      return;
+    }
+    const duplicate = activeCases.find((c) => c.sourceEmployeeId === sourceId);
+    if (duplicate) {
+      setError(`พนักงานรายนี้มีเคสที่กำลังดำเนินการอยู่แล้ว (${duplicate.caseCode}) กรุณาปิดเคสเดิมก่อน`);
       return;
     }
     onCreate({

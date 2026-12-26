@@ -1,10 +1,16 @@
-import { useState } from 'react';
-import { CheckCircle2, Circle, FileCheck2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Circle, FileCheck2, ShieldAlert } from 'lucide-react';
 import type { ChecklistGroup, WorkspaceState } from '../types';
-import { computeChecklistProgress } from '../utils/accessLogic';
+import {
+  computeChecklistProgress,
+  computeContinuityImpacts,
+  getCaseCompletionBlockers,
+} from '../utils/accessLogic';
+import { SystemIcon } from './SystemIcon';
 
 interface ChecklistViewProps {
   state: WorkspaceState;
+  selectedCaseId: string;
+  onSelectCaseId: (caseId: string) => void;
   onToggleItem: (itemId: string) => void;
   onCompleteCase: (caseId: string) => void;
 }
@@ -22,11 +28,11 @@ const GROUPS: ChecklistGroup[] = ['HR', 'IT Admin', 'หัวหน้างา
 
 export function ChecklistView({
   state,
+  selectedCaseId,
+  onSelectCaseId,
   onToggleItem,
   onCompleteCase,
 }: ChecklistViewProps) {
-  const [selectedCaseId, setSelectedCaseId] = useState(state.cases[0]?.id ?? '');
-
   const currentCase =
     state.cases.find((c) => c.id === selectedCaseId) ?? state.cases[0];
   const srcEmp = state.employees.find((e) => e.id === currentCase?.sourceEmployeeId);
@@ -34,6 +40,11 @@ export function ChecklistView({
 
   const items = state.checklists.filter((i) => i.caseId === currentCase?.id);
   const progress = computeChecklistProgress(items);
+  const blockers = currentCase ? getCaseCompletionBlockers(state, currentCase.id) : [];
+  const continuityImpacts =
+    currentCase && currentCase.status !== 'completed'
+      ? computeContinuityImpacts(state, currentCase.sourceEmployeeId)
+      : [];
 
   if (!currentCase) {
     return (
@@ -56,7 +67,7 @@ export function ChecklistView({
         <select
           aria-label="เลือกเคสโอนย้าย"
           value={currentCase.id}
-          onChange={(e) => setSelectedCaseId(e.target.value)}
+          onChange={(e) => onSelectCaseId(e.target.value)}
           className="h-10 px-3 rounded-lg border border-[#2F364E] bg-[#11141E] text-sm text-[#F1F5F9] min-w-[260px]"
         >
           {state.cases.map((c) => {
@@ -97,7 +108,7 @@ export function ChecklistView({
         <div className="h-2.5 w-full bg-[#1C2233] rounded-full overflow-hidden">
           <div
             className={`h-full transition-all duration-300 ${
-              progress.percent === 100 ? 'bg-[#10B981]' : 'bg-[#6366F1]'
+              progress.percent === 100 && blockers.length === 0 ? 'bg-[#10B981]' : 'bg-[#6366F1]'
             }`}
             style={{ width: `${progress.percent}%` }}
           />
@@ -124,19 +135,41 @@ export function ChecklistView({
           })}
         </div>
 
+        {/* P0-2 Case Completion Blockers Panel */}
+        {currentCase.status !== 'completed' && blockers.length > 0 && (
+          <div
+            role="region"
+            aria-label="เงื่อนไขที่ยังบล็อกการปิดเคส"
+            className="rounded-lg border border-[#F43F5E]/30 bg-[#F43F5E]/8 p-4 space-y-2"
+          >
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#FB7185]">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              ไม่สามารถปิดเคสได้จนกว่าจะแก้ไขเงื่อนไขบังคับครบทั้ง {blockers.length} ข้อ
+            </div>
+            <ul className="space-y-1.5 text-xs text-[#FECDD3] pl-6 list-disc">
+              {blockers.map((b) => (
+                <li key={b.code}>
+                  <span className="font-medium">{b.label}</span>
+                  <span className="text-[#FDA4AF]/80"> — {b.detail}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-[#23283A]">
           <span className="text-xs text-[#94A3B8]">
             {currentCase.status === 'completed'
               ? 'เคสนี้ปิดบัญชีและออกรายงาน Audit เรียบร้อยแล้ว'
-              : progress.mandatoryRemaining > 0
-              ? `เหลือรายการบังคับอีก ${progress.mandatoryRemaining} รายการก่อนปิดบัญชีได้`
-              : 'รายการบังคับครบถ้วนแล้ว สามารถยืนยันปิดบัญชีได้'}
+              : blockers.length > 0
+              ? `ยังติดเงื่อนไขบังคับ ${blockers.length} ข้อก่อนปิดบัญชีได้`
+              : 'เงื่อนไขบังคับทั้งหมดครบถ้วนแล้ว สามารถยืนยันปิดบัญชีได้'}
           </span>
 
           {currentCase.status !== 'completed' && (
             <button
               type="button"
-              disabled={progress.mandatoryRemaining > 0}
+              disabled={blockers.length > 0}
               onClick={() => onCompleteCase(currentCase.id)}
               className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#10B981] text-[#052E16] text-xs font-semibold hover:bg-[#34D399] disabled:bg-[#1E2436] disabled:text-[#64748B] disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap"
             >
@@ -146,6 +179,44 @@ export function ChecklistView({
           )}
         </div>
       </section>
+
+      {/* Business Continuity Impact Analysis */}
+      {continuityImpacts.length > 0 && (
+        <section
+          aria-label="การวิเคราะห์ผลกระทบต่อความต่อเนื่องทางธุรกิจ"
+          className="bg-[#11141E] border border-[#F59E0B]/30 rounded-xl overflow-hidden"
+        >
+          <div className="px-5 py-3.5 border-b border-[#F59E0B]/20 bg-[#F59E0B]/8 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#FBBF24]">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              ผลกระทบหากปิดบัญชีทันที (Business Continuity Impact)
+            </div>
+            <span className="text-xs font-mono tabular-nums text-[#FDE68A]">
+              {continuityImpacts.length} จุดเสี่ยง
+            </span>
+          </div>
+          <div className="divide-y divide-[#1E2334]">
+            {continuityImpacts.map((imp) => (
+              <div key={imp.id} className="px-5 py-3 flex items-start gap-3 text-xs">
+                <SystemIcon system={imp.system} />
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium text-[#F1F5F9]">{imp.title}</div>
+                  <div className="text-[#94A3B8] mt-0.5">{imp.detail}</div>
+                </div>
+                <span
+                  className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-medium border ${
+                    imp.severity === 'high'
+                      ? 'bg-[#F43F5E]/12 border-[#F43F5E]/30 text-[#FB7185]'
+                      : 'bg-[#F59E0B]/12 border-[#F59E0B]/30 text-[#FBBF24]'
+                  }`}
+                >
+                  {imp.severity === 'high' ? 'กระทบสูง' : 'กระทบกลาง'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {GROUPS.map((group) => {

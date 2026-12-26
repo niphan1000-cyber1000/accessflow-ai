@@ -99,6 +99,14 @@ export interface TransferCase {
   createdAt: string;
 }
 
+export interface ApprovalStep {
+  role: ApproverRole;
+  status: ApprovalStatus;
+  decidedBy?: string;
+  decidedAt?: string;
+  note?: string;
+}
+
 export interface ApprovalRequest {
   id: string;
   requestCode: string;
@@ -114,11 +122,14 @@ export interface ApprovalRequest {
   justification: string;
   status: ApprovalStatus;
   requestedAt: string;
+  requestedBy?: string;
   decidedAt?: string;
   decidedBy?: string;
   decisionNote?: string;
   entitlementId?: string;
   assetId?: string;
+  approvalSteps?: ApprovalStep[];
+  currentStepIndex?: number;
 }
 
 export interface ChecklistItem {

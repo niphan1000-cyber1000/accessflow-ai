@@ -13,7 +13,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { ApprovalRequest, ApprovalStatus, EnterpriseSystem, WorkspaceState } from '../types';
-import { buildAuditCsv } from '../utils/accessLogic';
+import {
+  buildAuditCsv,
+  canApproverDecide,
+  getActiveApprovalRole,
+  getDemoApproverRoles,
+} from '../utils/accessLogic';
 import { SystemIcon } from './SystemIcon';
 import { Avatar } from './Avatar';
 
@@ -234,19 +239,19 @@ export function ApprovalsView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-2">
-                <label htmlFor="approver-identity" className="text-xs text-[#94A3B8] whitespace-nowrap">
-                  อนุมัติในฐานะ:
+              <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg border border-[#F59E0B]/25 bg-[#F59E0B]/8">
+                <label htmlFor="approver-identity" className="text-[11px] text-[#FBBF24] whitespace-nowrap font-medium">
+                  โหมดสาธิต (จำลองบทบาท):
                 </label>
                 <select
                   id="approver-identity"
                   value={activeApprover}
                   onChange={(e) => setActiveApprover(e.target.value)}
-                  className="h-8 px-2.5 rounded-lg border border-[#2F364E] bg-[#171B28] text-xs text-[#E2E8F0]"
+                  className="h-7 px-2 rounded border border-[#2F364E] bg-[#171B28] text-xs text-[#E2E8F0]"
                 >
-                  <option value="เอกชัย บุญมี">เอกชัย บุญมี (IT Security)</option>
-                  <option value="นพดล รัตนชัย">นพดล รัตนชัย (Finance Manager)</option>
-                  <option value="พิมพ์ลภัส ทรงธรรม">พิมพ์ลภัส ทรงธรรม (HR Ops)</option>
+                  <option value="เอกชัย บุญมี">เอกชัย บุญมี ({getDemoApproverRoles('เอกชัย บุญมี').join(', ')})</option>
+                  <option value="นพดล รัตนชัย">นพดล รัตนชัย ({getDemoApproverRoles('นพดล รัตนชัย').join(', ')})</option>
+                  <option value="พิมพ์ลภัส ทรงธรรม">พิมพ์ลภัส ทรงธรรม ({getDemoApproverRoles('พิมพ์ลภัส ทรงธรรม').join(', ')})</option>
                 </select>
               </div>
               {pendingLowRiskCount > 0 && (
@@ -359,7 +364,7 @@ export function ApprovalsView({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-[#23283A] bg-[#171B28] text-[12px] font-medium text-[#94A3B8]">
-                      <th className="py-3 px-4 w-10">
+                      <th className="py-3 pl-4 pr-2 w-9">
                         <input
                           type="checkbox"
                           aria-label="เลือกคำขอรออนุมัติทั้งหมดในหน้านี้"
@@ -368,26 +373,31 @@ export function ApprovalsView({
                           className="rounded border-[#475569] bg-[#11141E] accent-[#6366F1] cursor-pointer"
                         />
                       </th>
-                      <th className="py-3 px-3 whitespace-nowrap">พนักงาน (Entity)</th>
-                      <th className="py-3 px-3 whitespace-nowrap">ระบบและทรัพยากร (Has Access To)</th>
-                      <th className="py-3 px-3 whitespace-nowrap">การดำเนินการ</th>
-                      <th className="py-3 px-3 whitespace-nowrap">เคส</th>
-                      <th className="py-3 px-3 whitespace-nowrap">สถานะ</th>
-                      <th className="py-3 px-3 whitespace-nowrap text-center">ผู้อนุมัติ</th>
-                      <th className="py-3 px-3 whitespace-nowrap text-center">หมายเหตุ</th>
-                      <th className="py-3 px-4 whitespace-nowrap text-right">ตัดสินใจ</th>
+                      <th className="py-3 px-2.5 whitespace-nowrap">พนักงาน (Entity)</th>
+                      <th className="py-3 px-2.5 whitespace-nowrap">ระบบและทรัพยากร</th>
+                      <th className="py-3 px-2.5 whitespace-nowrap">การดำเนินการ</th>
+                      <th className="py-3 px-2.5 whitespace-nowrap">เคส</th>
+                      <th className="py-3 px-2.5 whitespace-nowrap">สถานะ</th>
+                      <th className="py-3 px-2 whitespace-nowrap text-center">ผู้อนุมัติ</th>
+                      <th className="py-3 px-2 whitespace-nowrap text-center">หมายเหตุ</th>
+                      <th className="py-3 pl-2 pr-4 whitespace-nowrap text-right">ตัดสินใจ</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#1E2334] text-[13px]">
                     {pageRows.map((item) => {
                       const srcEmp = state.employees.find((e) => e.name === item.fromEmployeeName);
-                      const badge = APPROVER_BADGE[item.approverRole] ?? {
+                      const activeRole = getActiveApprovalRole(item);
+                      const badge = APPROVER_BADGE[activeRole] ?? {
                         initials: 'IT',
                         tone: 'indigo' as const,
                       };
+                      const eligibility = canApproverDecide(item, activeApprover);
                       const isExpanded = expandedId === item.id;
                       const isChecked = selectedIds.includes(item.id);
                       const targetCase = state.cases.find((c) => c.id === item.caseId);
+                      const hasSteps = Boolean(item.approvalSteps && item.approvalSteps.length > 1);
+                      const stepIdx = (item.currentStepIndex ?? 0) + 1;
+                      const stepTotal = item.approvalSteps?.length ?? 1;
 
                       return (
                         <Fragment key={item.id}>
@@ -396,7 +406,7 @@ export function ApprovalsView({
                               isChecked ? 'bg-[#6366F1]/10' : 'hover:bg-[#191E2D]'
                             }`}
                           >
-                            <td className="py-3 px-4">
+                            <td className="py-3 pl-4 pr-2">
                               <input
                                 type="checkbox"
                                 disabled={item.status !== 'pending'}
@@ -408,8 +418,8 @@ export function ApprovalsView({
                             </td>
 
                             {/* Entity */}
-                            <td className="py-3 px-3 min-w-[190px]">
-                              <div className="flex items-center gap-2.5">
+                            <td className="py-3 px-2.5 min-w-[160px] max-w-[180px]">
+                              <div className="flex items-center gap-2">
                                 <Avatar
                                   name={item.fromEmployeeName}
                                   initials={srcEmp?.initials ?? item.fromEmployeeName.slice(0, 2)}
@@ -428,11 +438,11 @@ export function ApprovalsView({
                             </td>
 
                             {/* Has Access To */}
-                            <td className="py-3 px-3 min-w-[230px]">
-                              <div className="flex items-center gap-2.5">
+                            <td className="py-3 px-2.5 min-w-[190px] max-w-[230px]">
+                              <div className="flex items-center gap-2">
                                 <SystemIcon system={item.system} />
                                 <div className="min-w-0 leading-snug">
-                                  <div className="font-medium text-[#E2E8F0] truncate max-w-[240px]">
+                                  <div className="font-medium text-[#E2E8F0] truncate">
                                     {item.itemName}
                                   </div>
                                   <div className="text-[11px] text-[#94A3B8] truncate">
@@ -443,14 +453,14 @@ export function ApprovalsView({
                             </td>
 
                             {/* Permission / Action */}
-                            <td className="py-3 px-3 whitespace-nowrap text-[#CBD5E1] text-xs font-medium">
+                            <td className="py-3 px-2.5 whitespace-nowrap text-[#CBD5E1] text-xs font-medium">
                               {ACTION_LABEL[item.actionType]}
                             </td>
 
                             {/* Campaign / Case */}
-                            <td className="py-3 px-3 whitespace-nowrap">
+                            <td className="py-3 px-2.5 whitespace-nowrap">
                               <div className="text-xs font-mono tabular-nums text-[#CBD5E1]">
-                                {targetCase?.caseCode ?? item.requestCode}
+                                {targetCase?.caseCode ?? 'Ad-hoc'}
                               </div>
                               <div className="text-[11px] text-[#64748B] font-mono tabular-nums">
                                 {item.requestCode}
@@ -458,7 +468,7 @@ export function ApprovalsView({
                             </td>
 
                             {/* Review Status */}
-                            <td className="py-3 px-3 whitespace-nowrap">
+                            <td className="py-3 px-2.5 whitespace-nowrap">
                               {item.status === 'pending' ? (
                                 <span
                                   className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border ${
@@ -489,15 +499,20 @@ export function ApprovalsView({
                               )}
                             </td>
 
-                            {/* Reviewer circular initials badge */}
-                            <td className="py-3 px-3 text-center">
-                              <div className="inline-flex items-center justify-center" title={item.approverRole}>
+                            {/* Reviewer circular initials badge + step count */}
+                            <td className="py-3 px-3 text-center whitespace-nowrap">
+                              <div className="inline-flex flex-col items-center justify-center gap-0.5" title={activeRole}>
                                 <Avatar
-                                  name={item.approverRole}
+                                  name={activeRole}
                                   initials={badge.initials}
                                   size="sm"
                                   tone={badge.tone}
                                 />
+                                {hasSteps && item.status === 'pending' && (
+                                  <span className="text-[10px] font-mono tabular-nums text-[#94A3B8]">
+                                    ขั้น {stepIdx}/{stepTotal}
+                                  </span>
+                                )}
                               </div>
                             </td>
 
@@ -519,16 +534,21 @@ export function ApprovalsView({
                             </td>
 
                             {/* Quick Approve / Reject Actions */}
-                            <td className="py-3 px-4 whitespace-nowrap text-right">
+                            <td className="py-3 pl-2 pr-4 whitespace-nowrap text-right">
                               {item.status === 'pending' ? (
-                                <div className="inline-flex items-center gap-1.5">
+                                <div className="inline-flex items-center gap-1">
                                   <button
                                     type="button"
                                     aria-label={`อนุมัติ ${item.requestCode}`}
+                                    title={eligibility.allowed ? `อนุมัติในฐานะ ${activeApprover}` : eligibility.reason}
                                     onClick={() =>
                                       onDecide(item.id, 'approved', activeApprover, notes[item.id] ?? '')
                                     }
-                                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-[#6366F1] text-white text-[11px] font-medium hover:bg-[#4F46E5] transition-colors cursor-pointer"
+                                    className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                                      eligibility.allowed
+                                        ? 'bg-[#6366F1] text-white hover:bg-[#4F46E5]'
+                                        : 'bg-[#1E2436] text-[#64748B] border border-[#2F364E] hover:text-[#CBD5E1]'
+                                    }`}
                                   >
                                     <Check className="w-3.5 h-3.5" />
                                     อนุมัติ
@@ -536,6 +556,7 @@ export function ApprovalsView({
                                   <button
                                     type="button"
                                     aria-label={`ปฏิเสธ ${item.requestCode}`}
+                                    title={eligibility.allowed ? 'ปฏิเสธคำขอ' : eligibility.reason}
                                     onClick={() =>
                                       onDecide(item.id, 'rejected', activeApprover, notes[item.id] ?? '')
                                     }
@@ -552,19 +573,55 @@ export function ApprovalsView({
                             </td>
                           </tr>
 
-                          {/* Expandable Justification & Comment Row */}
+                          {/* Expandable Justification, Multi-Step Chain & Comment Row */}
                           {isExpanded && (
                             <tr className="bg-[#151926]">
-                              <td colSpan={9} className="px-6 py-4">
+                              <td colSpan={9} className="px-4 py-4">
                                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                                  <div className="space-y-1 text-xs">
+                                  <div className="space-y-2 text-xs min-w-0">
                                     <div className="text-[#E2E8F0] font-medium">
                                       เหตุผลคำขอ: <span className="font-normal text-[#94A3B8]">{item.justification}</span>
                                     </div>
                                     <div className="text-[#64748B] font-mono tabular-nums">
-                                      ส่งคำขอเมื่อ {item.requestedAt} · ผู้อนุมัติที่รับผิดชอบ: {item.approverRole}
+                                      ส่งคำขอเมื่อ {item.requestedAt}
+                                      {item.requestedBy ? ` โดย ${item.requestedBy}` : ''}
+                                      {` · ขั้นตอนปัจจุบัน: ${activeRole}`}
                                       {item.decidedAt ? ` · ตัดสินใจเมื่อ ${item.decidedAt} โดย ${item.decidedBy}` : ''}
                                     </div>
+
+                                    {item.approvalSteps && item.approvalSteps.length > 1 && (
+                                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                        {item.approvalSteps.map((step, i) => (
+                                          <div key={i} className="inline-flex items-center gap-1.5">
+                                            <span
+                                              className={`px-2 py-0.5 rounded text-[11px] border ${
+                                                step.status === 'approved'
+                                                  ? 'bg-[#10B981]/12 border-[#10B981]/30 text-[#34D399]'
+                                                  : step.status === 'rejected'
+                                                  ? 'bg-[#F43F5E]/12 border-[#F43F5E]/30 text-[#FB7185]'
+                                                  : i === (item.currentStepIndex ?? 0) && item.status === 'pending'
+                                                  ? 'bg-[#6366F1]/20 border-[#6366F1]/50 text-[#C7D2FE]'
+                                                  : 'bg-[#11141E] border-[#2F364E] text-[#64748B]'
+                                              }`}
+                                            >
+                                              {i + 1}. {step.role}
+                                              {step.decidedBy ? ` (${step.decidedBy})` : ''}
+                                            </span>
+                                            {i < (item.approvalSteps?.length ?? 0) - 1 && (
+                                              <span className="text-[#475569]">→</span>
+                                            )}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+
+                                    {!eligibility.allowed && item.status === 'pending' && (
+                                      <div className="text-[#FBBF24] flex items-center gap-1.5">
+                                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                        {eligibility.reason}
+                                      </div>
+                                    )}
+
                                     {item.decisionNote && (
                                       <div className="text-[#A5B4FC]">
                                         บันทึกการพิจารณา: "{item.decisionNote}"
@@ -582,14 +639,14 @@ export function ApprovalsView({
                                         onChange={(e) =>
                                           setNotes((prev) => ({ ...prev, [item.id]: e.target.value }))
                                         }
-                                        className="h-8 w-64 px-3 rounded-md border border-[#2F364E] bg-[#0F121B] text-xs text-[#F1F5F9]"
+                                        className="h-8 w-48 px-3 rounded-md border border-[#2F364E] bg-[#0F121B] text-xs text-[#F1F5F9]"
                                       />
                                       <button
                                         type="button"
                                         onClick={() =>
                                           onDecide(item.id, 'approved', activeApprover, notes[item.id] ?? '')
                                         }
-                                        className="h-8 px-3 rounded-md bg-[#6366F1] text-white text-xs font-medium hover:bg-[#4F46E5] cursor-pointer"
+                                        className="h-8 px-3 rounded-md bg-[#6366F1] text-white text-xs font-medium hover:bg-[#4F46E5] cursor-pointer whitespace-nowrap"
                                       >
                                         อนุมัติ
                                       </button>

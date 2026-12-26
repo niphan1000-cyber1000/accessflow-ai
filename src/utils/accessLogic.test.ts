@@ -5,12 +5,16 @@ import {
   buildAuditCsv,
   comparePermissions,
   computeChecklistProgress,
+  computeContinuityImpacts,
   computeRiskSummary,
+  evaluateApprovalDecision,
   filterEmployees,
+  getCaseCompletionBlockers,
+  hasDuplicatePendingApproval,
   neutralizeCsvCell,
 } from './accessLogic';
 import { ALL_SYSTEMS, INITIAL_WORKSPACE_STATE } from '../data/seedData';
-import type { AccessEntitlement } from '../types';
+import type { AccessEntitlement, WorkspaceState } from '../types';
 
 test('comparePermissions separates admin, residual, already granted, review, and transferable access', () => {
   const source: AccessEntitlement[] = [
@@ -166,17 +170,169 @@ test('applyApprovalDecision removes revoked entitlement and appends audit log', 
   assert.equal(updated.auditLogs[0].action, 'อนุมัติคำขอ APR-9014');
 });
 
-test('applyApprovalDecision transfers ownership asset when approved', () => {
+test('P0-1: grant_edit upgrades existing Read Only entitlement on successor without duplicating', () => {
+  const beforeCount = INITIAL_WORKSPACE_STATE.entitlements.length;
   const updated = applyApprovalDecision(
     INITIAL_WORKSPACE_STATE,
-    'apr-02', // transfer ast-01 to ธนกฤต วัฒนา (emp-02)
+    'apr-01', // grant_edit ent-01 (SharePoint Finance Closing & Audit 2026) -> ธนกฤต วัฒนา (emp-02, currently Read Only)
     'approved',
     'นพดล รัตนชัย',
-    'อนุมัติโอนไฟล์',
-    '2026-12-25 18:05:00'
+    'อนุมัติปรับเป็น Edit',
+    '2026-12-25 18:02:00'
   );
 
-  const asset = updated.assets.find((a) => a.id === 'ast-01');
-  assert.equal(asset?.currentOwnerId, 'emp-02');
-  assert.equal(asset?.status, 'transferred');
+  assert.equal(updated.entitlements.length, beforeCount);
+  const successorEnt = updated.entitlements.find(
+    (e) => e.employeeId === 'emp-02' && e.resourceName === 'Finance Closing & Audit 2026'
+  );
+  assert.equal(successorEnt?.permissionRole, 'Edit');
+  assert.equal(successorEnt?.riskFlag, 'normal');
+});
+
+test('P0-1 + P1-2: multi-step transfer_access waits for final step then creates entitlement on successor', () => {
+  // apr-04: หัวหน้าสายงาน -> เจ้าของระบบ -> IT Security
+  const step1 = evaluateApprovalDecision(
+    INITIAL_WORKSPACE_STATE,
+    'apr-04',
+    'approved',
+    'นพดล รัตนชัย',
+    'ผ่านขั้นหัวหน้าสายงาน',
+    '2026-12-25 18:10:00',
+    { enforceGuardrails: true }
+  );
+  assert.equal(step1.changed, true);
+  assert.equal(step1.stepped, true);
+  assert.equal(step1.state.approvals.find((a) => a.id === 'apr-04')?.status, 'pending');
+  assert.equal(step1.state.approvals.find((a) => a.id === 'apr-04')?.approverRole, 'เจ้าของระบบ');
+  // Successor MUST NOT have ERP Approver yet before final approval
+  assert.equal(
+    step1.state.entitlements.some(
+      (e) => e.employeeId === 'emp-02' && e.resourceName.includes('AP Approver')
+    ),
+    false
+  );
+
+  // Step 2: เจ้าของระบบ
+  const step2 = evaluateApprovalDecision(
+    step1.state,
+    'apr-04',
+    'approved',
+    'นพดล รัตนชัย',
+    'เจ้าของระบบยืนยันวงเงิน',
+    '2026-12-25 18:11:00',
+    { enforceGuardrails: true }
+  );
+  assert.equal(step2.stepped, true);
+  assert.equal(step2.state.approvals.find((a) => a.id === 'apr-04')?.approverRole, 'IT Security');
+
+  // Step 3 (wrong role blocked — non-requester lacking IT Security role)
+  const wrongRole = evaluateApprovalDecision(
+    step2.state,
+    'apr-04',
+    'approved',
+    'นพดล รัตนชัย',
+    'พยายามอนุมัติข้ามบทบาท',
+    '2026-12-25 18:12:00',
+    { enforceGuardrails: true }
+  );
+  assert.equal(wrongRole.changed, false);
+  assert.ok(wrongRole.error?.includes('IT Security'));
+
+  // Step 3 (valid IT Security approval executes transfer!)
+  const step3 = evaluateApprovalDecision(
+    step2.state,
+    'apr-04',
+    'approved',
+    'เอกชัย บุญมี',
+    'IT Security อนุมัติเรียบร้อย',
+    '2026-12-25 18:13:00',
+    { enforceGuardrails: true }
+  );
+  assert.equal(step3.changed, true);
+  assert.equal(step3.stepped, false);
+  assert.equal(step3.state.approvals.find((a) => a.id === 'apr-04')?.status, 'approved');
+  const createdEnt = step3.state.entitlements.find(
+    (e) => e.employeeId === 'emp-02' && e.resourceName.includes('AP Approver')
+  );
+  assert.ok(createdEnt);
+  assert.equal(createdEnt.permissionRole, 'Approver (ไม่เกิน 500,000 บาท)');
+});
+
+test('P0-3: enforceGuardrails blocks self-approval by requester', () => {
+  const res = evaluateApprovalDecision(
+    INITIAL_WORKSPACE_STATE,
+    'apr-01', // requestedBy พิมพ์ลภัส ทรงธรรม, approverRole หัวหน้าสายงาน
+    'approved',
+    'พิมพ์ลภัส ทรงธรรม',
+    'ลองอนุมัติเอง',
+    '2026-12-25 18:15:00',
+    { enforceGuardrails: true }
+  );
+  assert.equal(res.changed, false);
+  assert.ok(res.error?.includes('ผู้ยื่นคำขอ'));
+});
+
+test('P0-2: getCaseCompletionBlockers blocks closing incomplete case and allows resolved case', () => {
+  const initialBlockers = getCaseCompletionBlockers(INITIAL_WORKSPACE_STATE, 'case-01');
+  assert.ok(initialBlockers.length >= 3);
+  const codes = initialBlockers.map((b) => b.code);
+  assert.ok(codes.includes('mandatory_checklist'));
+  assert.ok(codes.includes('pending_approvals'));
+  assert.ok(codes.includes('residual_entitlements'));
+  assert.ok(codes.includes('critical_assets'));
+
+  // Build resolved clone for case-01
+  const resolved: WorkspaceState = {
+    ...INITIAL_WORKSPACE_STATE,
+    checklists: INITIAL_WORKSPACE_STATE.checklists.map((c) =>
+      c.caseId === 'case-01' ? { ...c, completed: true } : c
+    ),
+    approvals: INITIAL_WORKSPACE_STATE.approvals.map((a) =>
+      a.caseId === 'case-01' ? { ...a, status: 'approved' } : a
+    ),
+    entitlements: INITIAL_WORKSPACE_STATE.entitlements.filter(
+      (e) =>
+        !(
+          e.employeeId === 'emp-01' &&
+          (e.riskFlag === 'residual' || e.riskFlag === 'excess' || e.privilegeLevel === 'admin')
+        )
+    ),
+    assets: INITIAL_WORKSPACE_STATE.assets.map((a) =>
+      a.currentOwnerId === 'emp-01' ? { ...a, currentOwnerId: 'emp-02', status: 'transferred' } : a
+    ),
+  };
+
+  assert.deepEqual(getCaseCompletionBlockers(resolved, 'case-01'), []);
+});
+
+test('hasDuplicatePendingApproval detects duplicates and computeContinuityImpacts finds critical dependencies', () => {
+  assert.equal(
+    hasDuplicatePendingApproval(INITIAL_WORKSPACE_STATE.approvals, {
+      caseId: 'case-01',
+      actionType: 'revoke_access',
+      entitlementId: 'ent-07',
+    }),
+    true
+  );
+  assert.equal(
+    hasDuplicatePendingApproval(INITIAL_WORKSPACE_STATE.approvals, {
+      caseId: 'case-01',
+      actionType: 'transfer_owner',
+      assetId: 'ast-01',
+    }),
+    true
+  );
+  assert.equal(
+    hasDuplicatePendingApproval(INITIAL_WORKSPACE_STATE.approvals, {
+      caseId: 'case-01',
+      actionType: 'transfer_owner',
+      assetId: 'ast-99',
+    }),
+    false
+  );
+
+  const impacts = computeContinuityImpacts(INITIAL_WORKSPACE_STATE, 'emp-01');
+  assert.ok(impacts.length >= 4);
+  assert.ok(impacts.some((i) => i.system === 'ERP'));
+  assert.ok(impacts.some((i) => i.system === 'Power BI'));
 });

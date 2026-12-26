@@ -4,7 +4,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { Menu, Plus, CheckCircle2 } from 'lucide-react';
+import { Menu, Plus, CheckCircle2, AlertTriangle } from 'lucide-react';
 import type {
   AccessEntitlement,
   ApprovalRequest,
@@ -18,9 +18,12 @@ import type {
 } from './types';
 import { INITIAL_WORKSPACE_STATE } from './data/seedData';
 import {
-  applyApprovalDecision,
+  buildApprovalSteps,
   comparePermissions,
+  evaluateApprovalDecision,
   formatCurrentTimestamp,
+  getCaseCompletionBlockers,
+  hasDuplicatePendingApproval,
 } from './utils/accessLogic';
 import { NAV_ITEMS, Sidebar } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
@@ -34,7 +37,12 @@ import { AssistantView } from './components/AssistantView';
 import { AuditView } from './components/AuditView';
 import { CreateTransferModal } from './components/CreateTransferModal';
 
-const STORAGE_KEY = 'accessflow_ai_workspace_v1';
+const STORAGE_KEY = 'accessflow_ai_workspace_v2';
+
+interface ToastState {
+  message: string;
+  tone: 'success' | 'error';
+}
 
 function loadInitialState(): WorkspaceState {
   try {
@@ -54,6 +62,10 @@ function loadInitialState(): WorkspaceState {
   return INITIAL_WORKSPACE_STATE;
 }
 
+function findActiveCaseForEmployee(cases: TransferCase[], employeeId: string): TransferCase | undefined {
+  return cases.find((c) => c.sourceEmployeeId === employeeId && c.status !== 'completed');
+}
+
 export default function App() {
   const [state, setState] = useState<WorkspaceState>(loadInitialState);
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
@@ -65,13 +77,16 @@ export default function App() {
     sourceId: 'emp-01',
     targetId: 'emp-02',
   });
+  const [selectedCaseId, setSelectedCaseId] = useState<string>(
+    () => loadInitialState().cases[0]?.id ?? ''
+  );
   const [pendingAiPrompt, setPendingAiPrompt] = useState<string | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
 
   // Modal & toast
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [modalInitialSourceId, setModalInitialSourceId] = useState<string | undefined>();
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
 
   useEffect(() => {
     try {
@@ -83,11 +98,12 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3500);
+    const timer = window.setTimeout(() => setToast(null), 4000);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const showToast = (msg: string) => setToast(msg);
+  const showToast = (message: string, tone: 'success' | 'error' = 'success') =>
+    setToast({ message, tone });
 
   const pendingApprovalsCount = state.approvals.filter((a) => a.status === 'pending').length;
   const activeNavMeta = NAV_ITEMS.find((i) => i.id === activeSection) ?? NAV_ITEMS[0];
@@ -97,6 +113,7 @@ export default function App() {
     setChatMessages([]);
     setDiscoverySystem('all');
     setMappingPair({ sourceId: 'emp-01', targetId: 'emp-02' });
+    setSelectedCaseId(INITIAL_WORKSPACE_STATE.cases[0]?.id ?? '');
     setActiveSection('dashboard');
     window.localStorage.removeItem(STORAGE_KEY);
     showToast('รีเซ็ตข้อมูลตัวอย่างกลับสู่สถานะเริ่มต้นแล้ว');
@@ -104,25 +121,43 @@ export default function App() {
 
   const handleRequestRevoke = (ent: AccessEntitlement) => {
     const emp = state.employees.find((e) => e.id === ent.employeeId);
+    const linkedCase = findActiveCaseForEmployee(state.cases, ent.employeeId);
+    const caseId = linkedCase?.id ?? '';
+
+    if (
+      hasDuplicatePendingApproval(state.approvals, {
+        caseId,
+        actionType: 'revoke_access',
+        entitlementId: ent.id,
+      })
+    ) {
+      showToast('รายการนี้มีคำขอเพิกถอนรออนุมัติอยู่ในศูนย์อนุมัติแล้ว', 'error');
+      return;
+    }
+
     const ts = formatCurrentTimestamp();
     const code = `APR-${Math.floor(9100 + Math.random() * 800)}`;
+    const riskLevel = ent.privilegeLevel === 'admin' || ent.riskFlag === 'residual' ? 'high' : 'medium';
 
     const newApproval: ApprovalRequest = {
       id: `apr-${Date.now()}`,
       requestCode: code,
-      caseId: state.cases[0]?.id ?? 'case-01',
+      caseId,
       actionType: 'revoke_access',
       system: ent.system,
       itemName: ent.resourceName,
       fromEmployeeName: emp?.name ?? '-',
       toEmployeeName: 'ไม่โอนต่อ (เพิกถอน)',
       permissionDetail: `นำออกสิทธิ์ ${ent.permissionRole}`,
-      riskLevel: ent.privilegeLevel === 'admin' || ent.riskFlag === 'residual' ? 'high' : 'medium',
+      riskLevel,
       approverRole: 'IT Security',
       justification: ent.remediationNote ?? 'ส่งคำขอตรวจสอบและเพิกถอนสิทธิ์จากหน้า Access Discovery',
       status: 'pending',
       requestedAt: ts,
+      requestedBy: 'พิมพ์ลภัส ทรงธรรม',
       entitlementId: ent.id,
+      approvalSteps: buildApprovalSteps(riskLevel, 'IT Security', 'revoke_access'),
+      currentStepIndex: 0,
     };
 
     setState((prev) => ({
@@ -132,13 +167,15 @@ export default function App() {
         {
           id: `aud-${Date.now()}`,
           timestamp: ts,
-          actor: 'เอกชัย บุญมี',
-          actorRole: 'IT Admin',
+          actor: 'พิมพ์ลภัส ทรงธรรม',
+          actorRole: 'HR Operations',
           action: `สร้างคำขอเพิกถอนสิทธิ์ ${code}`,
           category: 'revoke',
           system: ent.system,
           targetEmployee: emp?.name ?? '-',
-          detail: `ส่งคำขอเพิกถอน ${ent.resourceName} (${ent.permissionRole}) เข้าศูนย์อนุมัติ`,
+          detail: `ส่งคำขอเพิกถอน ${ent.resourceName} (${ent.permissionRole}) เข้าศูนย์อนุมัติ${
+            linkedCase ? ` · เคส ${linkedCase.caseCode}` : ' · Ad-hoc Review'
+          }`,
         },
         ...prev.auditLogs,
       ],
@@ -152,25 +189,46 @@ export default function App() {
     const newOwner = state.employees.find((e) => e.id === newOwnerId);
     if (!newOwner) return;
 
+    const linkedCase = asset.currentOwnerId
+      ? findActiveCaseForEmployee(state.cases, asset.currentOwnerId)
+      : undefined;
+    const caseId = linkedCase?.id ?? '';
+
+    if (
+      hasDuplicatePendingApproval(state.approvals, {
+        caseId,
+        actionType: 'transfer_owner',
+        assetId: asset.id,
+      })
+    ) {
+      showToast('ทรัพย์สินนี้มีคำขอโอนเจ้าของรออนุมัติอยู่แล้ว', 'error');
+      return;
+    }
+
     const ts = formatCurrentTimestamp();
     const code = `APR-${Math.floor(9100 + Math.random() * 800)}`;
+    const riskLevel = asset.criticality === 'high' ? 'medium' : 'low';
+    const steps = buildApprovalSteps(riskLevel, 'หัวหน้าสายงาน', 'transfer_owner');
 
     const newApproval: ApprovalRequest = {
       id: `apr-${Date.now()}`,
       requestCode: code,
-      caseId: state.cases[0]?.id ?? 'case-01',
+      caseId,
       actionType: 'transfer_owner',
       system: asset.system,
       itemName: asset.name,
       fromEmployeeName: oldOwner?.name ?? asset.previousOwnerName ?? 'ไม่มีเจ้าของ',
       toEmployeeName: newOwner.name,
       permissionDetail: `โอนความเป็นเจ้าของ ${asset.assetType}`,
-      riskLevel: asset.criticality === 'high' ? 'medium' : 'low',
-      approverRole: 'หัวหน้าสายงาน',
+      riskLevel,
+      approverRole: steps[0].role,
       justification: `รักษาความต่อเนื่องของข้อมูล: ${asset.impactNote}`,
       status: 'pending',
       requestedAt: ts,
+      requestedBy: 'พิมพ์ลภัส ทรงธรรม',
       assetId: asset.id,
+      approvalSteps: steps,
+      currentStepIndex: 0,
     };
 
     setState((prev) => ({
@@ -191,7 +249,9 @@ export default function App() {
           category: 'transfer',
           system: asset.system,
           targetEmployee: newOwner.name,
-          detail: `ขอโอน ${asset.name} ให้กับ ${newOwner.name}`,
+          detail: `ขอโอน ${asset.name} ให้กับ ${newOwner.name}${
+            linkedCase ? ` · เคส ${linkedCase.caseCode}` : ''
+          }`,
         },
         ...prev.auditLogs,
       ],
@@ -210,23 +270,89 @@ export default function App() {
     const diff = comparePermissions(srcEnts, tgtEnts);
     const ts = formatCurrentTimestamp();
 
+    // P1-1 Fix: Never silently fall back to 'case-01'. Bind to exact active case
+    // for the source employee, or create a dedicated linked case if none exists.
+    let targetCase = findActiveCaseForEmployee(state.cases, sourceId);
+    let createdCase: TransferCase | null = null;
+    let createdChecklists: ChecklistItem[] = [];
+
+    if (!targetCase) {
+      const newCaseId = `case-${Date.now()}`;
+      const newCaseCode = `TR-2026-${Math.floor(100 + Math.random() * 899)}`;
+      targetCase = {
+        id: newCaseId,
+        caseCode: newCaseCode,
+        caseType: sourceEmp.status === 'offboarding' ? 'offboarding' : 'internal_transfer',
+        sourceEmployeeId: sourceEmp.id,
+        targetEmployeeId: targetEmp.id,
+        department: sourceEmp.department,
+        effectiveDate: sourceEmp.effectiveDate ?? ts.slice(0, 10),
+        currentStage: 4,
+        status: 'awaiting_approval',
+        riskLevel: srcEnts.some((e) => e.privilegeLevel === 'admin' || e.riskFlag === 'residual')
+          ? 'high'
+          : 'medium',
+        summary: `สร้างอัตโนมัติจากหน้าเทียบสิทธิ์: ${sourceEmp.name} → ${targetEmp.name}`,
+        createdAt: ts.slice(0, 16),
+      };
+      createdCase = targetCase;
+      createdChecklists = [
+        {
+          id: `chk-${Date.now()}-map-1`,
+          caseId: newCaseId,
+          stage: 4,
+          group: 'หัวหน้างาน',
+          title: 'อนุมัติแผนโอนย้ายสิทธิ์และตรวจสอบความต่อเนื่อง',
+          description: `พิจารณาคำขอทั้งหมดของเคส ${newCaseCode} ในศูนย์อนุมัติ`,
+          assignee: sourceEmp.managerName,
+          dueDate: targetCase.effectiveDate,
+          mandatory: true,
+          completed: false,
+        },
+        {
+          id: `chk-${Date.now()}-map-2`,
+          caseId: newCaseId,
+          stage: 5,
+          group: 'Security',
+          title: 'ยืนยันการเพิกถอนสิทธิ์ Admin/ตกค้างทั้งหมด',
+          description: 'ตรวจสอบก่อนปิดเคสและออกรายงาน Audit',
+          assignee: 'เอกชัย บุญมี',
+          dueDate: targetCase.effectiveDate,
+          mandatory: true,
+          completed: false,
+        },
+      ];
+    }
+
     const newApprovals: ApprovalRequest[] = [];
     for (const row of diff) {
       if (row.category === 'already_granted') continue;
-      const alreadyExists = state.approvals.some(
-        (a) =>
-          a.status === 'pending' &&
-          a.entitlementId === row.entitlement.id &&
-          a.fromEmployeeName === sourceEmp.name
-      );
-      if (alreadyExists) continue;
-
       const isRevoke = row.category === 'revoke_privileged';
+      const actionType = isRevoke
+        ? 'revoke_access'
+        : row.targetCurrentRole
+        ? 'grant_edit'
+        : 'transfer_access';
+
+      if (
+        hasDuplicatePendingApproval(state.approvals, {
+          caseId: targetCase.id,
+          actionType,
+          entitlementId: row.entitlement.id,
+        })
+      ) {
+        continue;
+      }
+
+      const riskLevel = isRevoke ? 'high' : row.category === 'review_required' ? 'medium' : 'low';
+      const primaryRole = isRevoke ? 'IT Security' : 'เจ้าของระบบ';
+      const steps = buildApprovalSteps(riskLevel, primaryRole, actionType);
+
       newApprovals.push({
         id: `apr-${Date.now()}-${row.entitlement.id}`,
         requestCode: `APR-${Math.floor(9200 + Math.random() * 700)}`,
-        caseId: state.cases.find((c) => c.sourceEmployeeId === sourceId)?.id ?? 'case-01',
-        actionType: isRevoke ? 'revoke_access' : row.targetCurrentRole ? 'grant_edit' : 'transfer_access',
+        caseId: targetCase.id,
+        actionType,
         system: row.entitlement.system,
         itemName: row.entitlement.resourceName,
         fromEmployeeName: sourceEmp.name,
@@ -236,17 +362,22 @@ export default function App() {
           : row.targetCurrentRole
           ? `ปรับจาก ${row.targetCurrentRole} → ${row.entitlement.permissionRole}`
           : `มอบสิทธิ์ ${row.entitlement.permissionRole}`,
-        riskLevel: isRevoke ? 'high' : row.category === 'review_required' ? 'medium' : 'low',
-        approverRole: isRevoke ? 'IT Security' : 'เจ้าของระบบ',
+        riskLevel,
+        approverRole: steps[0].role,
         justification: row.recommendation,
         status: 'pending',
         requestedAt: ts,
+        requestedBy: 'AccessFlow Planner',
         entitlementId: row.entitlement.id,
+        approvalSteps: steps,
+        currentStepIndex: 0,
       });
     }
 
     setState((prev) => ({
       ...prev,
+      cases: createdCase ? [createdCase, ...prev.cases] : prev.cases,
+      checklists: createdChecklists.length > 0 ? [...createdChecklists, ...prev.checklists] : prev.checklists,
       approvals: [...newApprovals, ...prev.approvals],
       auditLogs: [
         {
@@ -254,20 +385,25 @@ export default function App() {
           timestamp: ts,
           actor: 'AccessFlow Planner',
           actorRole: 'Least Privilege Draft',
-          action: 'ส่งแผนเทียบสิทธิ์เข้าศูนย์อนุมัติ',
+          action: `ส่งแผนเทียบสิทธิ์เข้าศูนย์อนุมัติ (${targetCase.caseCode})`,
           category: 'transfer',
           system: 'Workflow',
           targetEmployee: `${sourceEmp.name} → ${targetEmp.name}`,
-          detail: `สร้างคำขอรออนุมัติใหม่ ${newApprovals.length} รายการ โดยไม่โอนสิทธิ์ Admin อัตโนมัติ`,
+          detail: `ผูกกับเคส ${targetCase.caseCode} และสร้างคำขอรออนุมัติใหม่ ${newApprovals.length} รายการ`,
         },
         ...prev.auditLogs,
       ],
     }));
 
+    if (createdCase) {
+      setSelectedCaseId(createdCase.id);
+    }
+
     showToast(
       newApprovals.length > 0
-        ? `สร้างคำขอใหม่ ${newApprovals.length} รายการในศูนย์อนุมัติแล้ว`
-        : 'รายการสิทธิ์ทั้งหมดมีคำขออยู่ในศูนย์อนุมัติแล้ว'
+        ? `ผูกกับเคส ${targetCase.caseCode} และสร้างคำขอใหม่ ${newApprovals.length} รายการแล้ว`
+        : `รายการสิทธิ์ทั้งหมดในเคส ${targetCase.caseCode} มีคำขออยู่แล้ว`,
+      newApprovals.length > 0 ? 'success' : 'error'
     );
   };
 
@@ -299,10 +435,34 @@ export default function App() {
     note: string
   ) => {
     const ts = formatCurrentTimestamp();
-    setState((prev) =>
-      applyApprovalDecision(prev, approvalId, decision, approverName, note, ts)
+    const outcome = evaluateApprovalDecision(
+      state,
+      approvalId,
+      decision,
+      approverName,
+      note,
+      ts,
+      { enforceGuardrails: true }
     );
-    showToast(decision === 'approved' ? 'อนุมัติและอัปเดตบันทึก Audit แล้ว' : 'ปฏิเสธคำขอและบันทึก Audit แล้ว');
+
+    if (!outcome.changed) {
+      showToast(outcome.error ?? 'ไม่สามารถดำเนินการอนุมัติได้', 'error');
+      return;
+    }
+
+    setState(outcome.state);
+    if (outcome.stepped) {
+      const updated = outcome.state.approvals.find((a) => a.id === approvalId);
+      showToast(
+        `อนุมัติขั้นปัจจุบันแล้ว — ส่งต่อให้ "${updated?.approverRole ?? ''}" พิจารณาในขั้นถัดไป`
+      );
+    } else {
+      showToast(
+        decision === 'approved'
+          ? 'อนุมัติสำเร็จ อัปเดตสิทธิ์/เจ้าของข้อมูลและบันทึก Audit แล้ว'
+          : 'ปฏิเสธคำขอและบันทึก Audit แล้ว'
+      );
+    }
   };
 
   const handleBulkApproveLowRisk = (approverName: string) => {
@@ -312,21 +472,42 @@ export default function App() {
     );
     if (targets.length === 0) return;
 
-    setState((prev) => {
-      let next = prev;
-      for (const t of targets) {
-        next = applyApprovalDecision(
-          next,
-          t.id,
-          'approved',
-          approverName,
-          'อนุมัติชุดคำขอความเสี่ยงต่ำตามเกณฑ์มาตรฐาน',
-          ts
-        );
+    let next = state;
+    let approvedCount = 0;
+    let skippedCount = 0;
+
+    for (const t of targets) {
+      const res = evaluateApprovalDecision(
+        next,
+        t.id,
+        'approved',
+        approverName,
+        'อนุมัติชุดคำขอความเสี่ยงต่ำตามเกณฑ์มาตรฐาน',
+        ts,
+        { enforceGuardrails: true }
+      );
+      if (res.changed) {
+        next = res.state;
+        approvedCount += 1;
+      } else {
+        skippedCount += 1;
       }
-      return next;
-    });
-    showToast(`อนุมัติรายการความเสี่ยงต่ำจำนวน ${targets.length} รายการแล้ว`);
+    }
+
+    if (approvedCount === 0) {
+      showToast(
+        `ไม่มีรายการความเสี่ยงต่ำที่ "${approverName}" มีสิทธิ์อนุมัติได้ (ข้าม ${skippedCount} รายการ)`,
+        'error'
+      );
+      return;
+    }
+
+    setState(next);
+    showToast(
+      `อนุมัติรายการความเสี่ยงต่ำแล้ว ${approvedCount} รายการ${
+        skippedCount > 0 ? ` (ข้าม ${skippedCount} รายการที่อยู่นอกบทบาทหรือเป็นผู้ยื่นเอง)` : ''
+      }`
+    );
   };
 
   const handleToggleChecklistItem = (itemId: string) => {
@@ -351,6 +532,17 @@ export default function App() {
     const srcEmp = state.employees.find((e) => e.id === targetCase?.sourceEmployeeId);
     if (!targetCase) return;
 
+    // P0-2 Fix: Hard-block closing any case while mandatory items, approvals,
+    // high-risk entitlements, or critical assets remain unresolved.
+    const blockers = getCaseCompletionBlockers(state, caseId);
+    if (blockers.length > 0) {
+      showToast(
+        `ยังไม่สามารถปิดเคส ${targetCase.caseCode} ได้: ${blockers[0].label}`,
+        'error'
+      );
+      return;
+    }
+
     setState((prev) => ({
       ...prev,
       cases: prev.cases.map((c) =>
@@ -371,7 +563,7 @@ export default function App() {
           category: 'checklist',
           system: 'Workflow',
           targetEmployee: srcEmp?.name ?? '-',
-          detail: 'ตรวจสอบรายการบังคับครบถ้วนทุกกลุ่ม (HR, IT Admin, หัวหน้างาน, Security)',
+          detail: 'ผ่านการตรวจสอบเงื่อนไขบังคับครบถ้วน (เช็กลิสต์, คำขออนุมัติ, สิทธิ์ระดับสูง และทรัพย์สินสำคัญ)',
         },
         ...prev.auditLogs,
       ],
@@ -390,6 +582,12 @@ export default function App() {
     const src = state.employees.find((e) => e.id === payload.sourceEmployeeId);
     const tgt = state.employees.find((e) => e.id === payload.targetEmployeeId);
     if (!src || !tgt) return;
+
+    const existingActive = findActiveCaseForEmployee(state.cases, src.id);
+    if (existingActive) {
+      showToast(`พนักงาน ${src.name} มีเคสที่กำลังดำเนินการอยู่แล้ว (${existingActive.caseCode})`, 'error');
+      return;
+    }
 
     const ts = formatCurrentTimestamp();
     const caseId = `case-${Date.now()}`;
@@ -494,6 +692,7 @@ export default function App() {
     }));
 
     setMappingPair({ sourceId: src.id, targetId: tgt.id });
+    setSelectedCaseId(caseId);
     setActiveSection('checklist');
     showToast(`เปิดเคส ${caseCode} และสร้างเช็กลิสต์เริ่มต้นแล้ว`);
   };
@@ -510,7 +709,7 @@ export default function App() {
       />
 
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar Contract: Breadcrumb on left + 1 Primary Action + Account Avatar on right */}
+        {/* Top Bar Contract: Breadcrumb on left + 1 Primary Action on right */}
         <header className="sticky top-0 z-30 h-16 bg-[#0F121B]/95 backdrop-blur border-b border-[#23283A] px-4 sm:px-7 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -615,6 +814,8 @@ export default function App() {
           {activeSection === 'checklist' && (
             <ChecklistView
               state={state}
+              selectedCaseId={selectedCaseId}
+              onSelectCaseId={setSelectedCaseId}
               onToggleItem={handleToggleChecklistItem}
               onCompleteCase={handleCompleteCase}
             />
@@ -638,18 +839,27 @@ export default function App() {
         open={createModalOpen}
         onClose={() => setCreateModalOpen(false)}
         employees={state.employees}
+        activeCases={state.cases.filter((c) => c.status !== 'completed')}
         initialSourceId={modalInitialSourceId}
         onCreate={handleCreateTransferCase}
       />
 
       {toast && (
         <div
-          role="status"
+          role={toast.tone === 'error' ? 'alert' : 'status'}
           aria-live="polite"
-          className="fixed bottom-6 right-6 z-50 bg-[#171B28] border border-[#2F364E] text-[#F8FAFC] px-4 py-3 rounded-xl shadow-2xl flex items-center gap-2.5 text-sm max-w-sm"
+          className={`fixed bottom-6 right-6 z-50 px-4 py-3 rounded-xl shadow-2xl flex items-center gap-2.5 text-sm max-w-md border ${
+            toast.tone === 'error'
+              ? 'bg-[#251319] border-[#F43F5E]/40 text-[#FECDD3]'
+              : 'bg-[#171B28] border-[#2F364E] text-[#F8FAFC]'
+          }`}
         >
-          <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
-          <span>{toast}</span>
+          {toast.tone === 'error' ? (
+            <AlertTriangle className="w-4 h-4 text-[#FB7185] shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
+          )}
+          <span>{toast.message}</span>
         </div>
       )}
     </div>
