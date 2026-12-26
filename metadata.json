@@ -1,0 +1,6 @@
+{
+  "name": "AccessFlow AI",
+  "description": "ระบบบริหารจัดการและโอนย้ายสิทธิ์พนักงาน ทรัพย์สินข้อมูล และความรับผิดชอบอย่างปลอดภัยด้วย AI พร้อมกระบวนการอนุมัติและบันทึกตรวจสอบครบวงจร",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
