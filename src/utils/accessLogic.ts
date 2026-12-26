@@ -981,6 +981,61 @@ export function evaluateApprovalDecision(
   };
 }
 
+export function isChecklistLocked(state: WorkspaceState, itemId: string): boolean {
+  const item = state.checklists.find((i) => i.id === itemId);
+  return state.cases.some((c) => c.id === item?.caseId && c.status === 'completed');
+}
+
+/**
+ * Ticks or unticks a checklist item and records it in the audit log.
+ * Items of a completed case are read-only.
+ */
+export function toggleChecklistItem(
+  state: WorkspaceState,
+  itemId: string,
+  actor: string,
+  timestamp: string
+): { state: WorkspaceState; changed: boolean; error?: string } {
+  const target = state.checklists.find((i) => i.id === itemId);
+  if (!target) return { state, changed: false, error: 'ไม่พบรายการเช็กลิสต์' };
+  if (isChecklistLocked(state, itemId)) {
+    return { state, changed: false, error: 'เคสปิดแล้ว ไม่สามารถแก้ไขเช็กลิสต์ได้' };
+  }
+
+  const completed = !target.completed;
+  const updated: ChecklistItem = {
+    ...target,
+    completed,
+    completedAt: completed ? timestamp : undefined,
+    evidenceStatus: completed ? target.evidenceStatus ?? 'pending' : undefined,
+    verifiedAt: completed ? target.verifiedAt : undefined,
+    verifiedBy: completed ? target.verifiedBy : undefined,
+  };
+  const entry: AuditLogEntry = {
+    id: `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    timestamp,
+    actor,
+    actorRole: 'Demo Session',
+    action: completed ? 'ทำเครื่องหมายเช็กลิสต์ว่าเสร็จ' : 'ยกเลิกเครื่องหมายเช็กลิสต์',
+    category: 'checklist',
+    system: 'Workflow',
+    targetEmployee: target.assignee,
+    detail:
+      !completed && target.evidenceStatus === 'verified'
+        ? `${target.title} — ยกเลิกการยืนยันหลักฐานด้วย`
+        : target.title,
+  };
+
+  return {
+    state: {
+      ...state,
+      checklists: state.checklists.map((i) => (i.id === itemId ? updated : i)),
+      auditLogs: [entry, ...state.auditLogs],
+    },
+    changed: true,
+  };
+}
+
 /**
  * Applies one decision to several requests, feeding each result into the next.
  */
